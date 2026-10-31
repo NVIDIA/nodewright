@@ -29,7 +29,7 @@ import (
 	"github.com/go-logr/logr"
 	mock "github.com/stretchr/testify/mock"
 	v10 "k8s.io/api/core/v1"
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // NewMockSkyhookNode creates a new instance of MockSkyhookNode. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
@@ -704,6 +704,39 @@ func (_c *MockSkyhookNode_IsPackageComplete_Call) RunAndReturn(run func(_package
 	return _c
 }
 
+// MarkStageTimedOut provides a mock function for the type MockSkyhookNode
+func (_mock *MockSkyhookNode) MarkStageTimedOut() {
+	_mock.Called()
+	return
+}
+
+// MockSkyhookNode_MarkStageTimedOut_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'MarkStageTimedOut'
+type MockSkyhookNode_MarkStageTimedOut_Call struct {
+	*mock.Call
+}
+
+// MarkStageTimedOut is a helper method to define mock.On call
+func (_e *MockSkyhookNode_Expecter) MarkStageTimedOut() *MockSkyhookNode_MarkStageTimedOut_Call {
+	return &MockSkyhookNode_MarkStageTimedOut_Call{Call: _e.mock.On("MarkStageTimedOut")}
+}
+
+func (_c *MockSkyhookNode_MarkStageTimedOut_Call) Run(run func()) *MockSkyhookNode_MarkStageTimedOut_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockSkyhookNode_MarkStageTimedOut_Call) Return() *MockSkyhookNode_MarkStageTimedOut_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockSkyhookNode_MarkStageTimedOut_Call) RunAndReturn(run func()) *MockSkyhookNode_MarkStageTimedOut_Call {
+	_c.Run(run)
+	return _c
+}
+
 // Migrate provides a mock function for the type MockSkyhookNode
 func (_mock *MockSkyhookNode) Migrate(logger logr.Logger) error {
 	ret := _mock.Called(logger)
@@ -1278,7 +1311,7 @@ func (_c *MockSkyhookNode_SetDrainBlocked_Call) Return(err error) *MockSkyhookNo
 	return _c
 }
 
-func (_c *MockSkyhookNode_SetDrainBlocked_Call) RunAndReturn(run func([]drain.BlockedPod) error) *MockSkyhookNode_SetDrainBlocked_Call {
+func (_c *MockSkyhookNode_SetDrainBlocked_Call) RunAndReturn(run func(blocked []drain.BlockedPod) error) *MockSkyhookNode_SetDrainBlocked_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1404,6 +1437,50 @@ func (_c *MockSkyhookNode_SetVersion_Call) Return() *MockSkyhookNode_SetVersion_
 
 func (_c *MockSkyhookNode_SetVersion_Call) RunAndReturn(run func()) *MockSkyhookNode_SetVersion_Call {
 	_c.Run(run)
+	return _c
+}
+
+// StageTimedOut provides a mock function for the type MockSkyhookNode
+func (_mock *MockSkyhookNode) StageTimedOut() bool {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for StageTimedOut")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func() bool); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
+}
+
+// MockSkyhookNode_StageTimedOut_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'StageTimedOut'
+type MockSkyhookNode_StageTimedOut_Call struct {
+	*mock.Call
+}
+
+// StageTimedOut is a helper method to define mock.On call
+func (_e *MockSkyhookNode_Expecter) StageTimedOut() *MockSkyhookNode_StageTimedOut_Call {
+	return &MockSkyhookNode_StageTimedOut_Call{Call: _e.mock.On("StageTimedOut")}
+}
+
+func (_c *MockSkyhookNode_StageTimedOut_Call) Run(run func()) *MockSkyhookNode_StageTimedOut_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockSkyhookNode_StageTimedOut_Call) Return(b bool) *MockSkyhookNode_StageTimedOut_Call {
+	_c.Call.Return(b)
+	return _c
+}
+
+func (_c *MockSkyhookNode_StageTimedOut_Call) RunAndReturn(run func() bool) *MockSkyhookNode_StageTimedOut_Call {
+	_c.Call.Return(run)
 	return _c
 }
 
