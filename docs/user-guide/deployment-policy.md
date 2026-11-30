@@ -504,7 +504,7 @@ kubectl nodewright deployment-policy reset <name> --clear-stale-erroring --dry-r
 kubectl nodewright deployment-policy reset <name> --clear-stale-erroring --confirm
 ```
 
-It sets every node with a stale `erroring` status back to `waiting`, then resets the batch state. Package progress is kept, so finished steps don't run again and a reboot that already happened isn't repeated. Steps that haven't finished, such as another package's interrupt, still run. Do not pause the NodeWright first: pausing overwrites every node's status with `paused`, and the command refuses to run.
+It sets every node with a stale `erroring` status back to `waiting`, then resets the batch state. Package progress is kept, so finished steps don't run again and a reboot that already happened isn't repeated. Steps that haven't finished, such as another package's interrupt, still run. With `REAPPLY_ON_REBOOT=true` on the operator, a later reboot still resets the node so its packages run again, as any reboot does there. Do not pause the NodeWright first: pausing overwrites every node's status with `paused`, and the command refuses to run.
 
 A node is left alone, with the reason printed, when it may have failed for real:
 
