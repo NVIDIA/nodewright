@@ -3740,7 +3740,7 @@ func (r *SkyhookReconciler) nodesWithUnfinishedJobs(ctx context.Context, skyhook
 // is a benign race won by another pass; a timed-out Job whose entry sits erroring is
 // left in place to absorb the recreate; an unprocessed completion is left for JobReconcile; and a
 // stale-spec unfinished Job or a processed finished Job is foreground-deleted so the stage can
-// re-run next pass.
+// re-run next pass, unless the live Node shows this pass's view of the package is stale.
 func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1.Job, _package *v1alpha1.Package, skyhookNode wrapper.SkyhookNode, stage v1alpha1.Stage) error {
 	existing, err := r.dal.GetJob(ctx, want.Namespace, want.Name)
 	if err != nil {
@@ -3775,7 +3775,38 @@ func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1
 		jobMatchesPackage(r.opts, _package, *existing, skyhookNode.GetSkyhook(), stage) {
 		return nil
 	}
+
+	// This pass's Node can predate the completion recorded when the Job was processed, and deleting
+	// on it would drop a Job whose stage is already done. Leave the call to a pass that sees the
+	// live entry.
+	stale, err := r.packageEntryStale(ctx, skyhookNode, _package)
+	if err != nil {
+		return err
+	}
+	if stale {
+		return nil
+	}
 	return deleteJobForeground(ctx, r.Client, existing, "finished job superseded by a recreate attempt")
+}
+
+// packageEntryStale reports whether the package's entry on the live Node differs from this pass's.
+func (r *SkyhookReconciler) packageEntryStale(ctx context.Context, skyhookNode wrapper.SkyhookNode, _package *v1alpha1.Package) (bool, error) {
+	node := &corev1.Node{}
+	if err := uncachedReader(r.uncached, r.Client).Get(ctx, types.NamespacedName{Name: skyhookNode.GetNode().Name}, node); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	live, err := wrapper.NewSkyhookNodeOnly(node, skyhookNode.GetSkyhook().Name)
+	if err != nil {
+		return false, fmt.Errorf("error wrapping node %s: %w", node.Name, err)
+	}
+	want, wantFound := skyhookNode.PackageStatus(_package.GetUniqueName())
+	got, gotFound := live.PackageStatus(_package.GetUniqueName())
+	stale := wantFound != gotFound || (wantFound && (want.Stage != got.Stage || want.State != got.State))
+	if stale {
+		log.FromContext(ctx).Info("keeping finished job: this pass's package entry differs from the live node",
+			"node", node.Name, "package", _package.GetUniqueName(), "pass", want, "live", got)
+	}
+	return stale, nil
 }
 
 // entryErroringAtStage reports whether this package's node-state entry sits at (stage, erroring),
