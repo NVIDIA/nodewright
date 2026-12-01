@@ -1610,6 +1610,63 @@ var _ = Describe("JobReconcile", func() {
 		})
 	})
 
+	Describe("nodeToJobKeys", func() {
+
+		It("keys the node once per namespace that still has a Job to reconcile there", func() {
+			apply := packageJob(v1alpha1.StageApply, false)
+			config := packageJob(v1alpha1.StageConfig, false)
+			config.UID = "job-uid-2"
+			foreign := packageJob(v1alpha1.StageApply, false)
+			foreign.Namespace = "elsewhere"
+			r := newReconciler(apply, config, foreign)
+
+			Expect(r.nodeToJobKeys(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}})).To(ConsistOf(
+				reconcile.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: nodeName}},
+				reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "elsewhere", Name: nodeName}},
+			))
+		})
+
+		It("emits no request for a node whose Jobs are all recorded, on another node, or not ours", func() {
+			done := packageJob(v1alpha1.StageApply, false, trueCondition(batchv1.JobComplete, ""))
+			done.Annotations[annotationStateRecorded] = annotationValueTrue
+			collided := packageJob(v1alpha1.StageConfig, false)
+			collided.Spec.Template.Spec.NodeName = "worker-9"
+			foreign := packageJob(v1alpha1.StageApply, false)
+			foreign.Name, foreign.UID = "foreign", "job-uid-3"
+			delete(foreign.Labels, nameLabel)
+			r := newReconciler(done, collided, foreign)
+
+			Expect(r.nodeToJobKeys(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}})).To(BeEmpty())
+		})
+	})
+
+	Describe("nodeStateChanged predicate", func() {
+		withState := func(state v1alpha1.State) *corev1.Node {
+			node := nodeWithState(state, v1alpha1.StageApply)
+			node.Labels = map[string]string{"unrelated": "a"}
+			return node
+		}
+
+		It("admits an update that changes a node state annotation", func() {
+			Expect(nodeStateChanged().Update(event.UpdateEvent{
+				ObjectOld: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}},
+				ObjectNew: withState(v1alpha1.StateInProgress),
+			})).To(BeTrue())
+			Expect(nodeStateChanged().Update(event.UpdateEvent{
+				ObjectOld: withState(v1alpha1.StateInProgress), ObjectNew: withState(v1alpha1.StateErroring),
+			})).To(BeTrue())
+		})
+
+		It("rejects an update that leaves node state alone, and every create and delete", func() {
+			old, updated := withState(v1alpha1.StateInProgress), withState(v1alpha1.StateInProgress)
+			updated.Labels["unrelated"] = "b"
+			updated.Annotations["unrelated"] = "b"
+			Expect(nodeStateChanged().Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated})).To(BeFalse())
+			Expect(nodeStateChanged().Create(event.CreateEvent{Object: old})).To(BeFalse())
+			Expect(nodeStateChanged().Delete(event.DeleteEvent{Object: old})).To(BeFalse())
+		})
+	})
+
 	Describe("ownedJob predicate", func() {
 
 		It("admits a Job carrying the nodewright name label", func() {
