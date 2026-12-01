@@ -131,6 +131,8 @@ spec:
           value: {{ quote .Values.controllerManager.manager.env.jobStageTimeout }}
         - name: JOB_BACKOFF_LIMIT
           value: {{ quote .Values.controllerManager.manager.env.jobBackoffLimit }}
+        - name: NODE_METADATA_CONFIGMAPS
+          value: {{ quote .Values.controllerManager.manager.env.nodeMetadataConfigMaps }}
         - name: PUBLISH_LEGACY_METRICS
           value: {{ quote .Values.controllerManager.manager.env.publishLegacyMetrics }}
         - name: RUNTIME_REQUIRED_TAINT
