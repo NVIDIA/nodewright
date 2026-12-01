@@ -5,6 +5,10 @@ For the full commit-level log see CHANGELOG.md.
 
 ## Unreleased
 
+### Behavior Changes
+
+- **New value `controllerManager.manager.env.nodeMetadataConfigMaps`, `"false"` by default, which turns off the operator's per-node metadata ConfigMaps.** The operator no longer keeps a `<nodewright>-<node>-metadata` ConfigMap per node or mounts one into package pods, and deletes the ones it wrote before, so a package script finds no `${SKYHOOK_DIR}/node-metadata/` directory. Set `"true"` before upgrading if one of your packages reads it. See the operator release notes and [Side-loading](../docs/architecture/lifecycle.md#side-loading-what-a-script-can-actually-see).
+
 ## chart/v0.22.0 - 2026-11-26
 
 ### Upgrade Notes

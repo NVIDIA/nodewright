@@ -3284,8 +3284,11 @@ var _ = Describe("skyhook controller tests", func() {
 
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"a": "b"}}}
 
-		// use initialized reconciler
-		r := operator
+		// The suite's reconciler runs with the default, node metadata off.
+		onOpts := opts
+		onOpts.NodeMetadataConfigMaps = true
+		r, err := NewSkyhookReconciler(k8sClient.Scheme(), k8sClient, k8sClient, events.NewFakeRecorder(10), onOpts)
+		Expect(err).NotTo(HaveOccurred())
 
 		// upsert configmap
 		Expect(r.UpsertNodeLabelsAnnotationsPackages(ctx, sw, node)).To(Succeed())
@@ -9759,5 +9762,258 @@ var _ = Describe("HandleNodeStatusLabels", func() {
 		Expect(node.Labels).ToNot(HaveKey(v1alpha1.NodeStatusLabel))
 		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.BootstrappedLabel, "true"))
 		Expect(node.Annotations).To(HaveKeyWithValue(v1alpha1.BootstrappedAtAnnotation, earlier))
+	})
+})
+
+var _ = Describe("per-node metadata ConfigMaps", func() {
+	const (
+		name      = "node-meta"
+		namespace = "nodewright"
+	)
+	nodeMetaLabel := v1alpha1.METADATA_PREFIX + "/skyhook-node-meta"
+	pkg := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "demo", Version: "1.0.0"}, Image: "example/demo"}
+
+	options := func(on bool) SkyhookOperatorOptions {
+		return SkyhookOperatorOptions{
+			Namespace: namespace, CopyDirRoot: "/var/lib/skyhook", AgentLogRoot: "/var/log/skyhook",
+			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
+			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3", MaxInterval: 10 * time.Minute,
+			NodeMetadataConfigMaps: on,
+			JobOperatorOptions:     JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3},
+		}
+	}
+
+	newScheme := func() *runtime.Scheme {
+		s := runtime.NewScheme()
+		Expect(corev1.AddToScheme(s)).To(Succeed())
+		Expect(batchv1.AddToScheme(s)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(s)).To(Succeed())
+		Expect(skyhookv1.AddToScheme(s)).To(Succeed())
+		return s
+	}
+
+	newReconciler := func(s *runtime.Scheme, c client.Client, on bool) *SkyhookReconciler {
+		r, err := NewSkyhookReconciler(s, c, c, events.NewFakeRecorder(100), options(on))
+		Expect(err).NotTo(HaveOccurred())
+		return r
+	}
+
+	newNodeWright := func() *v1alpha1.NodeWright {
+		return &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, UID: "node-meta-uid", Generation: 1, Finalizers: []string{SkyhookFinalizer},
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version": version.VERSION},
+			},
+			Spec: v1alpha1.NodeWrightSpec{
+				InterruptionBudget: v1alpha1.InterruptionBudget{Count: kptr.To(1)},
+				Packages:           v1alpha1.Packages{pkg.Name: pkg},
+			},
+		}
+	}
+
+	configMapName := func(nodeName string) string { return generateSafeName(253, name, nodeName, "metadata") }
+
+	// Controlled by the NodeWright, as the operator writes them.
+	metadataConfigMap := func(nodeName string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: configMapName(nodeName), Namespace: namespace, Labels: map[string]string{nodeMetaLabel: name},
+				UID: types.UID("cm-" + nodeName),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1alpha1.GroupVersion.String(), Kind: "NodeWright", Name: name, UID: "node-meta-uid", Controller: kptr.To(true),
+				}},
+			},
+			Data: map[string]string{"annotations.json": "{}", "labels.json": "{}", "packages.json": "{}"},
+		}
+	}
+
+	metadataConfigMapNames := func(c client.Client) []string {
+		list := &corev1.ConfigMapList{}
+		Expect(c.List(ctx, list, client.InNamespace(namespace), client.MatchingLabels{nodeMetaLabel: name})).To(Succeed())
+		names := make([]string, 0, len(list.Items))
+		for _, cm := range list.Items {
+			names = append(names, cm.Name)
+		}
+		return names
+	}
+
+	namesConfigMap := func(spec corev1.PodSpec, cmName string) bool {
+		for _, v := range spec.Volumes {
+			if v.ConfigMap != nil && v.ConfigMap.Name == cmName {
+				return true
+			}
+		}
+		return false
+	}
+
+	mountsNodeMetadata := func(spec corev1.PodSpec) bool {
+		for _, ctr := range slices.Concat(spec.InitContainers, spec.Containers) {
+			for _, m := range ctr.VolumeMounts {
+				if m.MountPath == "/skyhook-package/node-metadata" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	DescribeTable("a reconcile that starts a package Job", func(on bool) {
+		nw := newNodeWright()
+		nw.Status.NodeBootIds = map[string]string{"node-a": ""}
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "node-a",
+				Labels:      map[string]string{"pool": "gpu"},
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version_" + name: version.VERSION},
+			},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+		}
+		s := newScheme()
+		// Counted at create, since a ConfigMap written and then swept again would leave no trace.
+		created := 0
+		c := newFakeClientBuilder().WithScheme(s).WithObjects(nw, node).
+			WithStatusSubresource(&v1alpha1.NodeWright{}).
+			WithIndex(&corev1.Pod{}, fieldSelectorNodeName, func(obj client.Object) []string {
+				return []string{obj.(*corev1.Pod).Spec.NodeName}
+			}).
+			WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.GetLabels()[nodeMetaLabel]; ok {
+					created++
+				}
+				return cl.Create(ctx, obj, opts...)
+			}}).Build()
+		r := newReconciler(s, c, on)
+		for range 12 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		jobs := &batchv1.JobList{}
+		Expect(c.List(ctx, jobs)).To(Succeed())
+		Expect(jobs.Items).To(HaveLen(1))
+		template := jobs.Items[0].Spec.Template.Spec
+		Expect(namesConfigMap(template, configMapName(node.Name))).To(Equal(on))
+		Expect(mountsNodeMetadata(template)).To(Equal(on))
+		Expect(created > 0).To(Equal(on))
+		if on {
+			Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName(node.Name)))
+		} else {
+			Expect(metadataConfigMapNames(c)).To(BeEmpty())
+		}
+	},
+		Entry("writes no ConfigMap and mounts none when off", false),
+		Entry("writes the ConfigMap and mounts it when on", true),
+	)
+
+	It("deletes them when off, except one an unfinished Job still names, until that Job finishes", func() {
+		inFlight := createJobFromPackage(options(true), &pkg, wrapper.NewSkyhookWrapper(newNodeWright()), "node-a", v1alpha1.StageApply)
+		Expect(namesConfigMap(inFlight.Spec.Template.Spec, configMapName("node-a"))).To(BeTrue())
+		// Carries the label but is not the NodeWright's: another controller owns one, nothing owns the other.
+		foreign := metadataConfigMap("node-foreign")
+		foreign.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "other", UID: "other-uid", Controller: kptr.To(true)}}
+		unowned := metadataConfigMap("node-unowned")
+		unowned.OwnerReferences = nil
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).
+			WithObjects(newNodeWright(), metadataConfigMap("node-a"), metadataConfigMap("node-b"), foreign, unowned, inFlight).
+			WithStatusSubresource(&batchv1.Job{}).Build()
+		r := newReconciler(s, c, false)
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a"), foreign.Name, unowned.Name))
+
+		// Nothing more can go while the Job runs, so later passes are not cut short.
+		updated, err = r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeFalse())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a"), foreign.Name, unowned.Name))
+
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(inFlight), inFlight)).To(Succeed())
+		inFlight.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue},
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}
+		Expect(c.Status().Update(ctx, inFlight)).To(Succeed())
+
+		updated, err = r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(foreign.Name, unowned.Name))
+	})
+
+	It("leaves them to garbage collection when off and the NodeWright is gone", func() {
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).WithObjects(metadataConfigMap("node-a")).Build()
+		r := newReconciler(s, c, false)
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeFalse())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a")))
+	})
+
+	It("binds each delete to the UID it checked, and a failed or refused delete does not fail the pass", func() {
+		preconditions := map[string]types.UID{}
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).
+			WithObjects(newNodeWright(), metadataConfigMap("node-a"), metadataConfigMap("node-b"), metadataConfigMap("node-c")).
+			WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deleteOpts := &client.DeleteOptions{}
+				deleteOpts.ApplyOptions(opts)
+				if deleteOpts.Preconditions != nil && deleteOpts.Preconditions.UID != nil {
+					preconditions[obj.GetName()] = *deleteOpts.Preconditions.UID
+				}
+				switch obj.GetName() {
+				case configMapName("node-b"):
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("denied by policy"))
+				case configMapName("node-c"):
+					// What the apiserver returns when the UID precondition no longer matches.
+					return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("precondition failed: UID"))
+				}
+				return cl.Delete(ctx, obj, opts...)
+			}}).Build()
+		r := newReconciler(s, c, false)
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-b"), configMapName("node-c")))
+		Expect(preconditions).To(Equal(map[string]types.UID{
+			configMapName("node-a"): "cm-node-a",
+			configMapName("node-b"): "cm-node-b",
+			configMapName("node-c"): "cm-node-c",
+		}))
+	})
+
+	It("deletes the ConfigMap of a node no longer selected and refreshes a stale packages.json when on", func() {
+		nw := newNodeWright()
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).
+			WithObjects(nw, metadataConfigMap("node-a"), metadataConfigMap("node-gone")).Build()
+		r := newReconciler(s, c, true)
+		selected, err := wrapper.NewSkyhookNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}, nw)
+		Expect(err).NotTo(HaveOccurred())
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, []wrapper.SkyhookNode{selected})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a")))
+
+		expected, err := NewSkyhookMetadata(options(true), wrapper.NewSkyhookWrapper(nw)).Marshal()
+		Expect(err).NotTo(HaveOccurred())
+		cm := &corev1.ConfigMap{}
+		Expect(c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: configMapName("node-a")}, cm)).To(Succeed())
+		Expect(cm.Data["packages.json"]).To(Equal(string(expected)))
+	})
+
+	It("writes nothing on a direct upsert when off", func() {
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).Build()
+		r := newReconciler(s, c, false)
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"pool": "gpu"}}}
+		Expect(r.UpsertNodeLabelsAnnotationsPackages(ctx, wrapper.NewSkyhookWrapper(newNodeWright()), node)).To(Succeed())
+		Expect(metadataConfigMapNames(c)).To(BeEmpty())
 	})
 })

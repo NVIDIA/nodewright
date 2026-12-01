@@ -284,26 +284,12 @@ func packageTolerations(skyhook *wrapper.Skyhook, runtimeRequiredTolerations []c
 
 // createPodFromPackage creates a pod spec for a skyhook pod for a given package
 func createPodFromPackage(opts SkyhookOperatorOptions, _package *v1alpha1.Package, skyhook *wrapper.Skyhook, nodeName string, stage v1alpha1.Stage) *corev1.Pod {
-	// Generate consistent names that won't exceed k8s limits
-	volumeName := generateSafeName(63, "metadata", nodeName)
-	configMapName := generateSafeName(253, skyhook.Name, nodeName, "metadata")
-
 	volumes := []corev1.Volume{
 		{
 			Name: volumeNameRootMount,
 			VolumeSource: corev1.VolumeSource{
 				HostPath: &corev1.HostPathVolumeSource{
 					Path: "/",
-				},
-			},
-		},
-		{
-			Name: volumeName,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: configMapName,
-					},
 				},
 			},
 		},
@@ -315,10 +301,25 @@ func createPodFromPackage(opts SkyhookOperatorOptions, _package *v1alpha1.Packag
 			MountPath:        mountPathRoot,
 			MountPropagation: ptr(corev1.MountPropagationHostToContainer),
 		},
-		{
+	}
+
+	if opts.NodeMetadataConfigMaps {
+		// Generate consistent names that won't exceed k8s limits
+		volumeName := generateSafeName(63, "metadata", nodeName)
+		volumes = append(volumes, corev1.Volume{
+			Name: volumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: generateSafeName(253, skyhook.Name, nodeName, "metadata"),
+					},
+				},
+			},
+		})
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
 			Name:      volumeName,
 			MountPath: "/skyhook-package/node-metadata",
-		},
+		})
 	}
 
 	if len(_package.ConfigMap) > 0 {
@@ -391,9 +392,16 @@ func createPodFromPackage(opts SkyhookOperatorOptions, _package *v1alpha1.Packag
 					Image:           getPackageImage(_package),
 					ImagePullPolicy: corev1.PullAlways,
 					Command:         []string{shellBinary},
+					// The copy directory outlives the stage and cp only adds to it, so a node-metadata/
+					// an earlier stage copied is removed first: a script must not read a stale snapshot
+					// once node metadata is off. With no payload in the image and nothing mounted under
+					// /skyhook-package, the glob stays unexpanded and cp fails on it, so the copy is
+					// skipped instead. /root is the node's /, and COPY_DIR_ROOT may hold spaces or glob
+					// characters, so every path built from SKYHOOK_DIR is quoted: split, the rm would
+					// delete host directories outside the copy directory.
 					Args: []string{
 						"-c",
-						"mkdir -p /root/${SKYHOOK_DIR} && cp -r /skyhook-package/* /root/${SKYHOOK_DIR}",
+						`mkdir -p "/root/${SKYHOOK_DIR}" && rm -rf "/root/${SKYHOOK_DIR}/node-metadata" && set -- /skyhook-package/* && if [ -e "$1" ] || [ -L "$1" ]; then cp -r "$@" "/root/${SKYHOOK_DIR}"; fi`,
 					},
 					Env: []corev1.EnvVar{
 						{
@@ -476,7 +484,9 @@ func createInterruptPodForPackage(opts SkyhookOperatorOptions, _interrupt *v1alp
 				},
 			},
 		},
-		{
+	}
+	if opts.NodeMetadataConfigMaps {
+		volumes = append(volumes, corev1.Volume{
 			// node names in different CSPs might include dots which isn't allowed in volume names
 			// so we have to replace all dots with dashes
 			Name: generateSafeName(63, skyhook.Name, nodeName, "metadata"),
@@ -490,7 +500,7 @@ func createInterruptPodForPackage(opts SkyhookOperatorOptions, _interrupt *v1alp
 					},
 				},
 			},
-		},
+		})
 	}
 	volumeMounts := []corev1.VolumeMount{
 		{
@@ -520,7 +530,7 @@ func createInterruptPodForPackage(opts SkyhookOperatorOptions, _interrupt *v1alp
 		Name:    packageInitContainerName(_package),
 		Image:   getPackageImage(_package),
 		Command: []string{shellBinary},
-		Args:    []string{"-c", "mkdir -p /root/${SKYHOOK_DIR}"},
+		Args:    []string{"-c", `mkdir -p "/root/${SKYHOOK_DIR}"`},
 		Env: []corev1.EnvVar{
 			{
 				Name:  envSkyhookDir,

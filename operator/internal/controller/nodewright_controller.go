@@ -148,6 +148,10 @@ type SkyhookOperatorOptions struct {
 	RuntimeRequiredTaint string        `env:"RUNTIME_REQUIRED_TAINT, default=nodewright.nvidia.com=runtime-required:NoSchedule"`
 	AgentImage           string        `env:"AGENT_IMAGE, default=ghcr.io/nvidia/nodewright/agent:latest"` // TODO: pin a released agent version instead of :latest
 	AgentLogRoot         string        `env:"AGENT_LOG_ROOT, default=/var/log/skyhook"`
+	// NodeMetadataConfigMaps keeps one <nodewright>-<node>-metadata ConfigMap per node and mounts
+	// it into package pods at /skyhook-package/node-metadata. Off, the operator writes and mounts
+	// none, and deletes the ones it wrote before.
+	NodeMetadataConfigMaps bool `env:"NODE_METADATA_CONFIGMAPS, default=false"`
 	// MIGRATION-SHIM: transition-only for the skyhook.nvidia.com -> nodewright.nvidia.com
 	// rename. LegacyCleanupDelay is how long after a Skyhook finishes migrating the
 	// operator keeps its legacy skyhook.nvidia.com node state / pods / ConfigMap labels
@@ -2494,6 +2498,10 @@ func generateSafeName(maxLen int, nameParts ...string) string {
 }
 
 func (r *SkyhookReconciler) UpsertNodeLabelsAnnotationsPackages(ctx context.Context, skyhook *wrapper.Skyhook, node *corev1.Node) error {
+	if !r.opts.NodeMetadataConfigMaps {
+		return nil
+	}
+
 	// No work to do if there is no labels or annotations for node
 	if len(node.Labels) == 0 && len(node.Annotations) == 0 {
 		return nil
@@ -3625,6 +3633,10 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 		return false, nil
 	}
 
+	if !r.opts.NodeMetadataConfigMaps {
+		return r.deleteNodeMetadataConfigMaps(ctx, skyhookName, list.Items)
+	}
+
 	existingCMs := make(map[string]corev1.ConfigMap)
 	for _, cm := range list.Items {
 		existingCMs[cm.Name] = cm
@@ -3679,6 +3691,71 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 	}
 
 	return update, utilerrors.NewAggregate(errs)
+}
+
+// deleteNodeMetadataConfigMaps deletes a NodeWright's per-node metadata ConfigMaps once they are
+// turned off, except any that an unfinished Job's pod template still names. Such a Job was built
+// while they were on, and a package pod mounts the volume without optional, so the next pod the Job
+// starts would sit in ContainerCreating until its deadline. They are deleted on a pass after it finishes.
+// A labelled ConfigMap the NodeWright does not control is left alone: it is not the operator's.
+func (r *SkyhookReconciler) deleteNodeMetadataConfigMaps(ctx context.Context, skyhookName string, configMaps []corev1.ConfigMap) (bool, error) {
+	nodewright, err := r.dal.GetSkyhook(ctx, skyhookName)
+	if err != nil {
+		return false, fmt.Errorf("getting nodewright %s for node metadata cleanup: %w", skyhookName, err)
+	}
+	// Already gone: garbage collection removes the ConfigMaps it controlled.
+	if nodewright == nil {
+		return false, nil
+	}
+
+	jobs, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{fmt.Sprintf("%s/name", v1alpha1.METADATA_PREFIX): skyhookName},
+	)
+	if err != nil {
+		return false, fmt.Errorf("listing jobs for nodewright %s: %w", skyhookName, err)
+	}
+	inUse := make(map[string]struct{})
+	if jobs != nil {
+		for i := range jobs.Items {
+			if jobFinished(&jobs.Items[i]) {
+				continue
+			}
+			for _, volume := range jobs.Items[i].Spec.Template.Spec.Volumes {
+				if volume.ConfigMap != nil {
+					inUse[volume.ConfigMap.Name] = struct{}{}
+				}
+			}
+		}
+	}
+
+	deleted := false
+	failed := make([]error, 0)
+	for i := range configMaps {
+		cm := &configMaps[i]
+		if _, ok := inUse[cm.Name]; ok || !metav1.IsControlledBy(cm, nodewright) {
+			continue
+		}
+		// The UID precondition binds the delete to the ConfigMap checked above: a same-name one
+		// created since the list was read is refused (Conflict) instead of deleted unchecked.
+		err := r.Delete(ctx, cm, client.Preconditions{UID: &cm.UID})
+		switch {
+		case err == nil:
+			deleted = true
+		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+		default:
+			failed = append(failed, fmt.Errorf("deleting node metadata config map [%s]: %w", cm.Name, err))
+		}
+	}
+
+	// Logged rather than returned: an error ends the whole reconcile pass, so a ConfigMap that cannot
+	// be deleted would stall every NodeWright's rollout for a cleanup. The next pass retries.
+	if len(failed) > 0 {
+		log.FromContext(ctx).Error(failed[0], "could not delete node metadata ConfigMaps; retrying on the next pass",
+			"nodewright", skyhookName, "failed", len(failed))
+	}
+
+	return deleted, nil
 }
 
 // JobExists reports whether an unfinished stage Job for this package still runs on the node. A
