@@ -1,0 +1,2 @@
+# setup.sh's state: the demo cluster's kubeconfig and the pulled chart.
+.demo/
