@@ -1061,13 +1061,13 @@ func hasReadyNodesForSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes) (
 	return false, nil
 }
 
-// introspectSkyhook runs IntrospectSkyhook with the NodeWright's package Jobs in flight.
+// introspectSkyhook runs IntrospectSkyhook with what the NodeWright's package Jobs say.
 func (r *SkyhookReconciler) introspectSkyhook(ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes) (bool, error) {
-	inFlight, err := r.listPackageJobsInFlight(ctx, skyhook.GetSkyhook())
+	jobs, err := r.listPackageJobs(ctx, skyhook.GetSkyhook())
 	if err != nil {
 		return false, fmt.Errorf("introspecting node status: %w", err)
 	}
-	return IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), inFlight, log.FromContext(ctx)), nil
+	return IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), jobs, log.FromContext(ctx)), nil
 }
 
 // introspectAndPersistSkyhook introspects the NodeWright, then reports and saves state.
@@ -3751,30 +3751,40 @@ func (r *SkyhookReconciler) nodesWithUnfinishedJobs(ctx context.Context, skyhook
 	return launched, nil
 }
 
-// listPackageJobsInFlight returns, by node, the NodeWright's package Jobs whose outcome the Job
-// controller has yet to record.
-func (r *SkyhookReconciler) listPackageJobsInFlight(ctx context.Context, skyhook *wrapper.Skyhook) (packageJobsInFlight, error) {
-	jobs, err := r.dal.GetJobs(ctx,
+// listPackageJobs returns, by node, what the NodeWright's package Jobs say about their stages'
+// entries. Only Jobs this NodeWright controls count: one left by an earlier NodeWright of the same
+// name, or made by hand with its labels, says nothing about this one's packages.
+func (r *SkyhookReconciler) listPackageJobs(ctx context.Context, skyhook *wrapper.Skyhook) (packageJobs, error) {
+	list, err := r.dal.GetJobs(ctx,
 		client.InNamespace(r.opts.Namespace),
 		client.MatchingLabels{nameLabel: skyhook.Name},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing jobs for nodewright %s: %w", skyhook.Name, err)
 	}
-	inFlight := packageJobsInFlight{}
-	if jobs == nil {
-		return inFlight, nil
+	jobs := packageJobs{}
+	if list == nil {
+		return jobs, nil
 	}
-	for i := range jobs.Items {
-		job := &jobs.Items[i]
-		// A processed Job's outcome is already in the node's entry. A failing Job is left out too:
-		// its outcome is the failure the erroring entry shows, and a stale one is never processed.
-		if jobProcessed(job) || hasJobCondition(job, batchv1.JobFailureTarget) {
+	for i := range list.Items {
+		job := &list.Items[i]
+		if owner := metav1.GetControllerOfNoCopy(job); owner == nil || owner.UID != skyhook.UID {
 			continue
 		}
-		inFlight.add(jobNodeName(job), job.Labels[fmt.Sprintf("%s/package", v1alpha1.METADATA_PREFIX)])
+		nodeName := jobNodeName(job)
+		pkg := job.Labels[fmt.Sprintf("%s/package", v1alpha1.METADATA_PREFIX)]
+		stage := v1alpha1.Stage(job.Labels[fmt.Sprintf("%s/stage", v1alpha1.METADATA_PREFIX)])
+		switch {
+		case jobProcessed(job) && hasJobCondition(job, batchv1.JobComplete):
+			jobs.add(nodeName, pkg, stage, jobSucceeded)
+		case jobProcessed(job) || hasJobCondition(job, batchv1.JobFailureTarget):
+			// A processed failure is already the node's erroring entry. A failing Job is left out
+			// too: its outcome is the failure the entry shows, and a stale one is never processed.
+		default:
+			jobs.add(nodeName, pkg, stage, jobInFlight)
+		}
 	}
-	return inFlight, nil
+	return jobs, nil
 }
 
 // handleExistingJob resolves an AlreadyExists on create against the deterministic Job name. It
