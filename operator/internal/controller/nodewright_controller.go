@@ -590,8 +590,7 @@ func (r *SkyhookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return ctrl.Result{RequeueAfter: time.Second * 2}, fmt.Errorf("resuming suspended jobs for skyhook %s: %w", skyhook.GetSkyhook().Name, err)
 		}
 
-		changed := IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), logger)
-		if yes, result, err := shouldReturn(r.persistIntrospectedSkyhook(ctx, clusterState, skyhook, changed)); yes {
+		if yes, result, err := shouldReturn(r.introspectAndPersistSkyhook(ctx, clusterState, skyhook)); yes {
 			return result, err
 		}
 
@@ -1062,11 +1061,25 @@ func hasReadyNodesForSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes) (
 	return false, nil
 }
 
-// persistIntrospectedSkyhook reports and saves state after introspection.
+// introspectSkyhook runs IntrospectSkyhook with what the NodeWright's package Jobs say.
+func (r *SkyhookReconciler) introspectSkyhook(ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes) (bool, error) {
+	jobs, err := r.listPackageJobs(ctx, skyhook.GetSkyhook())
+	if err != nil {
+		return false, fmt.Errorf("introspecting node status: %w", err)
+	}
+	return IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), jobs, log.FromContext(ctx)), nil
+}
+
+// introspectAndPersistSkyhook introspects the NodeWright, then reports and saves state.
 // Status-only bookkeeping is persisted without forcing an early requeue.
-func (r *SkyhookReconciler) persistIntrospectedSkyhook(
-	ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes, changed bool,
+func (r *SkyhookReconciler) introspectAndPersistSkyhook(
+	ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes,
 ) (bool, error) {
+	changed, err := r.introspectSkyhook(ctx, clusterState, skyhook)
+	if err != nil {
+		return false, err
+	}
+
 	skyhook.ReportState()
 	if !changed && !skyhook.GetSkyhook().Updated {
 		return false, nil
@@ -1884,7 +1897,10 @@ func (r *SkyhookReconciler) RunSkyhookPackages(ctx context.Context, clusterState
 	// Reconcile (before the pause/disable short-circuit) so paused and
 	// disabled Skyhooks get the same conditions as running ones.
 
-	changed := IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), logger)
+	changed, err := r.introspectSkyhook(ctx, clusterState, skyhook)
+	if err != nil {
+		return nil, err
+	}
 	if !changed && skyhook.IsComplete() {
 		return nil, nil
 	}
@@ -3733,6 +3749,42 @@ func (r *SkyhookReconciler) nodesWithUnfinishedJobs(ctx context.Context, skyhook
 		}
 	}
 	return launched, nil
+}
+
+// listPackageJobs returns, by node, what the NodeWright's package Jobs say about their stages'
+// entries. Only Jobs this NodeWright controls count: one left by an earlier NodeWright of the same
+// name, or made by hand with its labels, says nothing about this one's packages.
+func (r *SkyhookReconciler) listPackageJobs(ctx context.Context, skyhook *wrapper.Skyhook) (packageJobs, error) {
+	list, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{nameLabel: skyhook.Name},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing jobs for nodewright %s: %w", skyhook.Name, err)
+	}
+	jobs := packageJobs{}
+	if list == nil {
+		return jobs, nil
+	}
+	for i := range list.Items {
+		job := &list.Items[i]
+		if owner := metav1.GetControllerOfNoCopy(job); owner == nil || owner.UID != skyhook.UID {
+			continue
+		}
+		nodeName := jobNodeName(job)
+		pkg := job.Labels[fmt.Sprintf("%s/package", v1alpha1.METADATA_PREFIX)]
+		stage := v1alpha1.Stage(job.Labels[fmt.Sprintf("%s/stage", v1alpha1.METADATA_PREFIX)])
+		switch {
+		case jobProcessed(job) && hasJobCondition(job, batchv1.JobComplete):
+			jobs.add(nodeName, pkg, stage, jobSucceeded)
+		case jobProcessed(job) || hasJobCondition(job, batchv1.JobFailureTarget):
+			// A processed failure is already the node's erroring entry. A failing Job is left out
+			// too: its outcome is the failure the entry shows, and a stale one is never processed.
+		default:
+			jobs.add(nodeName, pkg, stage, jobInFlight)
+		}
+	}
+	return jobs, nil
 }
 
 // handleExistingJob resolves an AlreadyExists on create against the deterministic Job name. It

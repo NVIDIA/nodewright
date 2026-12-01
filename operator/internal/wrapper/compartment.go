@@ -270,9 +270,24 @@ func (c *Compartment) IsBatchComplete() bool {
 	return c.getInProgressCount() == 0
 }
 
+// NodeFailed reports whether a node counts as failed for its batch. The controller supplies it
+// because a node can stay failed behind a status the operator imposes, and only the controller
+// can tell such a failure from an attempt that a Job is still retrying. A supplied NodeFailed
+// may therefore count a node that reads Paused, Disabled, Blocked or Waiting; a nil one counts
+// only the nodes that read Erroring.
+type NodeFailed func(SkyhookNode) bool
+
+// Counts reports whether node counts as failed: by failed when given, otherwise by its status.
+func (failed NodeFailed) Counts(node SkyhookNode) bool {
+	if failed != nil {
+		return failed(node)
+	}
+	return node.Status() == v1alpha1.StatusErroring
+}
+
 // RebaselineBatchCheckpoints absorbs terminal-count changes attributable to
 // compartment membership churn without hiding progress from existing members.
-func (c *Compartment) RebaselineBatchCheckpoints(membershipDelta int, previousNodeStatus map[string]v1alpha1.Status) bool {
+func (c *Compartment) RebaselineBatchCheckpoints(membershipDelta int, previousNodeStatus map[string]v1alpha1.Status, failed NodeFailed) bool {
 	currentCompleted := 0
 	currentFailed := 0
 	previouslyCompleted := 0
@@ -293,9 +308,14 @@ func (c *Compartment) RebaselineBatchCheckpoints(membershipDelta int, previousNo
 			if wasTerminal(node.GetNode().Name, v1alpha1.StatusComplete) {
 				previouslyCompleted++
 			}
-		} else if node.Status() == v1alpha1.StatusErroring {
+		} else if failed.Counts(node) {
 			currentFailed++
-			if wasTerminal(node.GetNode().Name, v1alpha1.StatusErroring) {
+			// A supplied failed already counted a failed node that read Blocked or Waiting last
+			// time, so the checkpoint holds it like one that read Erroring. A nil failed did not.
+			name := node.GetNode().Name
+			prev := previousNodeStatus[name]
+			countedHidden := failed != nil && (prev == v1alpha1.StatusBlocked || prev == v1alpha1.StatusWaiting)
+			if wasTerminal(name, v1alpha1.StatusErroring) || countedHidden {
 				previouslyFailed++
 			}
 		}
@@ -355,8 +375,9 @@ func (c *Compartment) RebaselineBatchCheckpoints(membershipDelta int, previousNo
 }
 
 // EvaluateCurrentBatch evaluates the current batch result if it's complete
-// Uses delta-based tracking: compares current state to last checkpoint
-func (c *Compartment) EvaluateCurrentBatch() (bool, int, int) {
+// Uses delta-based tracking: compares current state to last checkpoint. failed decides which
+// nodes count as failed; a nil failed counts the nodes that read Erroring.
+func (c *Compartment) EvaluateCurrentBatch(failed NodeFailed) (bool, int, int) {
 	if !c.IsBatchComplete() {
 		return false, 0, 0 // Batch not complete yet
 	}
@@ -375,7 +396,7 @@ func (c *Compartment) EvaluateCurrentBatch() (bool, int, int) {
 	for _, node := range c.nodes {
 		if node.IsComplete() {
 			currentCompleted++
-		} else if node.Status() == v1alpha1.StatusErroring {
+		} else if failed.Counts(node) {
 			currentFailed++
 		} else if node.Status() == v1alpha1.StatusBlocked {
 			currentBlocked++

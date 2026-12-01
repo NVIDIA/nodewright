@@ -569,7 +569,7 @@ var _ = Describe("Safe rollouts backwards compatibility", func() {
 		Expect(skyhookNodes.GetSkyhook().Updated).To(BeTrue())
 
 		// Test IntrospectSkyhook sets status to blocked
-		changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+		changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 		Expect(changed).To(BeTrue())
 		Expect(skyhookNodes.Status()).To(Equal(v1alpha1.StatusBlocked))
 	})
@@ -1057,7 +1057,7 @@ var _ = Describe("NodePicker ignored batch nodes", func() {
 		Expect(settled.Changed()).To(BeFalse())
 		Expect(IsNodeReadyForSkyhook("ignored", lower, cluster.skyhooks)).To(BeFalse())
 		for range 3 {
-			IntrospectNode(settled, lower, cluster.skyhooks, nil, testLogger)
+			IntrospectNode(settled, lower, cluster.skyhooks, nil, nil, testLogger)
 			Expect(NewNodePicker(testLogger, nil).SelectNodes(lower, cluster.skyhooks, nil)).To(BeEmpty())
 			Expect(settled.Status()).To(Equal(v1alpha1.StatusBlocked))
 			Expect(settled.Changed()).To(BeFalse())
@@ -1094,7 +1094,7 @@ var _ = Describe("blocked nodes held by sequencing", func() {
 		taint := corev1.Taint{Key: "special", Value: "yes", Effect: corev1.TaintEffectNoSchedule}
 		lower, held, all := build(corev1.Node{Spec: corev1.NodeSpec{Taints: []corev1.Taint{taint}}}, v1alpha1.SequencingNode)
 		for range 3 {
-			IntrospectSkyhook(lower, all, nil, testLogger)
+			IntrospectSkyhook(lower, all, nil, nil, testLogger)
 			Expect(NewNodePicker(testLogger, nil).SelectNodes(lower, all, nil)).To(BeEmpty())
 			Expect(held.Status()).To(Equal(v1alpha1.StatusBlocked))
 			Expect(held.Changed()).To(BeFalse())
@@ -1103,7 +1103,7 @@ var _ = Describe("blocked nodes held by sequencing", func() {
 
 	It("returns a node to waiting once nothing blocks it", func() {
 		lower, held, all := build(corev1.Node{}, v1alpha1.SequencingAll)
-		IntrospectSkyhook(lower, all, nil, testLogger)
+		IntrospectSkyhook(lower, all, nil, nil, testLogger)
 		Expect(held.Status()).To(Equal(v1alpha1.StatusWaiting))
 	})
 
@@ -1121,7 +1121,7 @@ var _ = Describe("blocked nodes held by sequencing", func() {
 			cluster, err := BuildState(resources, nodes, &v1alpha1.DeploymentPolicyList{})
 			Expect(err).NotTo(HaveOccurred())
 
-			IntrospectSkyhook(cluster.skyhooks[0], cluster.skyhooks, opts.GetRuntimeRequiredTolerations(), testLogger)
+			IntrospectSkyhook(cluster.skyhooks[0], cluster.skyhooks, opts.GetRuntimeRequiredTolerations(), nil, testLogger)
 			_, node := cluster.skyhooks[0].GetNode("tainted")
 			Expect(node.Status()).NotTo(Equal(v1alpha1.StatusBlocked))
 		},
@@ -1180,7 +1180,7 @@ var _ = Describe("NodePicker nodes waiting on a higher-priority NodeWright", fun
 		}
 		_, stuck = lower.GetNode("stuck")
 		_, free = lower.GetNode("free")
-		IntrospectSkyhook(lower, all, nil, testLogger)
+		IntrospectSkyhook(lower, all, nil, nil, testLogger)
 		Expect(IsNodeReadyForSkyhook("stuck", lower, all)).To(BeFalse())
 	}
 
@@ -1236,12 +1236,12 @@ var _ = Describe("NodePicker nodes waiting on a higher-priority NodeWright", fun
 		Expect(NewNodePicker(testLogger, nil).SelectNodes(lower, all, nil)).To(ConsistOf(free))
 
 		Expect(free.Upsert(setup.PackageRef, setup.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
-		IntrospectSkyhook(lower, all, nil, testLogger)
+		IntrospectSkyhook(lower, all, nil, nil, testLogger)
 		Expect(NewNodePicker(testLogger, nil).SelectNodes(lower, all, nil)).To(BeEmpty())
 
 		Expect(stuckInHigher.Upsert(reboot.PackageRef, reboot.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
 		Expect(IsNodeReadyForSkyhook("stuck", lower, all)).To(BeTrue())
-		IntrospectSkyhook(lower, all, nil, testLogger)
+		IntrospectSkyhook(lower, all, nil, nil, testLogger)
 		Expect(NewNodePicker(testLogger, nil).SelectNodes(lower, all, nil)).To(ConsistOf(stuck))
 		Expect(lower.GetSkyhook().Status.NodePriority).To(Equal(map[string]metav1.Time{"stuck": pickedAt}))
 	})
@@ -1612,7 +1612,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 			}
 
 			// Call the function
-			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			// Verify the result
 			Expect(changed).To(BeTrue())
@@ -1632,7 +1632,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 			}
 
 			// Call the function
-			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			// Verify the result
 			Expect(changed).To(BeTrue())
@@ -1695,7 +1695,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 
 			// Call the function - node-1 in skyhook2 should be waiting because
 			// it hasn't completed skyhook1 yet (per-node priority)
-			changed := IntrospectSkyhook(skyhookNodes2, allSkyhooks, nil, testLogger)
+			changed := IntrospectSkyhook(skyhookNodes2, allSkyhooks, nil, nil, testLogger)
 
 			// Verify the result - node should be waiting
 			Expect(changed).To(BeTrue())
@@ -1757,7 +1757,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 
 			// Call the function - node-2 should NOT be waiting because
 			// skyhook1 doesn't target node-2
-			IntrospectSkyhook(skyhookNodes2, allSkyhooks, nil, testLogger)
+			IntrospectSkyhook(skyhookNodes2, allSkyhooks, nil, nil, testLogger)
 
 			// Node-2 should not be waiting (it's not in skyhook1)
 			Expect(skyhookNode2.Status()).NotTo(Equal(v1alpha1.StatusWaiting))
@@ -1789,7 +1789,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 			}
 
 			// Call the function
-			_ = IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			_ = IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			// Verify the result - status should stay complete
 			Expect(skyhookNodes.Status()).To(Equal(v1alpha1.StatusComplete))
@@ -1820,7 +1820,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 				nodes:   []wrapper.SkyhookNode{skyhookNode},
 			}
 
-			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			Expect(changed).To(BeTrue())
 			Expect(skyhookNodes.GetSkyhook().Status.NodePriority).NotTo(HaveKey("test-node"))
@@ -1839,7 +1839,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 			}
 
 			// Call the function
-			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			// Verify the result
 			Expect(changed).To(BeTrue())
@@ -1867,7 +1867,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 			skyhookNodes.AddCompartment(v1alpha1.DefaultCompartmentName, compartment)
 
 			// Call IntrospectSkyhook which calls IntrospectNode
-			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			// Verify the node status changed from Unknown to Waiting
 			Expect(changed).To(BeTrue())
@@ -1886,7 +1886,7 @@ var _ = Describe("CleanupRemovedNodes", func() {
 			}
 
 			// Call IntrospectSkyhook which calls IntrospectNode
-			_ = IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			_ = IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			// Verify the node status stays Unknown (error state - no compartments)
 			// Note: IntrospectSkyhook might return true due to UpdateCondition, but the important
@@ -1913,13 +1913,119 @@ var _ = Describe("CleanupRemovedNodes", func() {
 			}
 
 			// Call the function
-			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, testLogger)
+			changed := IntrospectSkyhook(skyhookNodes, []SkyhookNodes{skyhookNodes}, nil, nil, testLogger)
 
 			// Verify the result
 			Expect(changed).To(BeTrue())
 			Expect(skyhookNodes.Status()).To(Equal(v1alpha1.StatusDisabled))
 			Expect(skyhookNode1.Status()).To(Equal(v1alpha1.StatusDisabled))
 			Expect(skyhookNode2.Status()).To(Equal(v1alpha1.StatusDisabled))
+		})
+	})
+
+	Describe("IntrospectNode leaving a paused, disabled, blocked or waiting status", func() {
+		pkg := v1alpha1.Package{
+			PackageRef: v1alpha1.PackageRef{Name: "test-package", Version: "1.0.0"},
+			Image:      "test-image",
+		}
+
+		// introspect runs IntrospectNode, as the pass after a resume does, on a node at the given
+		// status whose entry for ref is at the given state (no entry when state is empty).
+		introspect := func(status v1alpha1.Status, ref v1alpha1.PackageRef, state v1alpha1.State, jobs packageJobs, withCompartment bool) wrapper.SkyhookNode {
+			testSkyhook := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-skyhook"},
+				Spec:       v1alpha1.NodeWrightSpec{Packages: map[string]v1alpha1.Package{pkg.Name: pkg}},
+				Status:     v1alpha1.NodeWrightStatus{Status: v1alpha1.StatusInProgress},
+			}
+			node, err := wrapper.NewSkyhookNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}}, testSkyhook)
+			Expect(err).NotTo(HaveOccurred())
+			if state != "" {
+				Expect(node.Upsert(ref, pkg.Image, state, v1alpha1.StageApply, 0, "")).To(Succeed())
+			}
+			node.SetStatus(status)
+
+			nodes := &skyhookNodes{
+				skyhook:      wrapper.NewSkyhookWrapper(testSkyhook),
+				nodes:        []wrapper.SkyhookNode{node},
+				compartments: make(map[string]*wrapper.Compartment),
+			}
+			if withCompartment {
+				compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{
+					Name:   v1alpha1.DefaultCompartmentName,
+					Budget: v1alpha1.DeploymentBudget{Percent: ptr(100)},
+				}, nil)
+				compartment.AddNode(node)
+				nodes.AddCompartment(v1alpha1.DefaultCompartmentName, compartment)
+			}
+
+			IntrospectNode(node, nodes, []SkyhookNodes{nodes}, nil, jobs, testLogger)
+			return node
+		}
+
+		DescribeTable("keeps the node erroring when a package entry on it is erroring",
+			func(status v1alpha1.Status) {
+				node := introspect(status, pkg.PackageRef, v1alpha1.StateErroring, nil, true)
+				Expect(node.Status()).To(Equal(v1alpha1.StatusErroring))
+			},
+			Entry("paused", v1alpha1.StatusPaused),
+			Entry("disabled", v1alpha1.StatusDisabled),
+			Entry("blocked", v1alpha1.StatusBlocked),
+			Entry("waiting", v1alpha1.StatusWaiting),
+		)
+
+		It("keeps the node erroring rather than unknown when there are no compartments", func() {
+			node := introspect(v1alpha1.StatusPaused, pkg.PackageRef, v1alpha1.StateErroring, nil, false)
+			Expect(node.Status()).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		DescribeTable("sets the node waiting when no package entry on it is erroring",
+			func(status v1alpha1.Status, state v1alpha1.State) {
+				node := introspect(status, pkg.PackageRef, state, nil, true)
+				Expect(node.Status()).To(Equal(v1alpha1.StatusWaiting))
+			},
+			Entry("paused mid-stage", v1alpha1.StatusPaused, v1alpha1.StateInProgress),
+			Entry("paused before its first stage", v1alpha1.StatusPaused, v1alpha1.State("")),
+			Entry("disabled mid-stage", v1alpha1.StatusDisabled, v1alpha1.StateInProgress),
+			Entry("blocked mid-stage", v1alpha1.StatusBlocked, v1alpha1.StateInProgress),
+			// The deployment-policy recovery sets a node waiting only once no entry on it is erroring.
+			Entry("set waiting by hand", v1alpha1.StatusWaiting, v1alpha1.StateInProgress),
+		)
+
+		It("sets the node waiting while the erroring package's Job can still retry", func() {
+			// The pod watch records erroring after each failed attempt, before the Job gives up.
+			jobs := packageJobs{}
+			jobs.add("node-1", "test-package-1.0.0", v1alpha1.StageApply, jobInFlight)
+			node := introspect(v1alpha1.StatusPaused, pkg.PackageRef, v1alpha1.StateErroring, jobs, true)
+			Expect(node.Status()).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("sets the node waiting when the erroring stage's success is recorded but not yet read", func() {
+			// The Job controller records a success on the node before it marks the Job, so an
+			// erroring entry beside a recorded success is a read of the node from before it.
+			jobs := packageJobs{}
+			jobs.add("node-1", "test-package-1.0.0", v1alpha1.StageApply, jobSucceeded)
+			node := introspect(v1alpha1.StatusPaused, pkg.PackageRef, v1alpha1.StateErroring, jobs, true)
+			Expect(node.Status()).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("keeps the node erroring when the Job in flight is for another stage", func() {
+			jobs := packageJobs{}
+			jobs.add("node-1", "test-package-1.0.0", v1alpha1.StageConfig, jobInFlight)
+			node := introspect(v1alpha1.StatusPaused, pkg.PackageRef, v1alpha1.StateErroring, jobs, true)
+			Expect(node.Status()).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("keeps the node erroring when only another node's Job for the package is in flight", func() {
+			jobs := packageJobs{}
+			jobs.add("node-2", "test-package-1.0.0", v1alpha1.StageApply, jobInFlight)
+			node := introspect(v1alpha1.StatusPaused, pkg.PackageRef, v1alpha1.StateErroring, jobs, true)
+			Expect(node.Status()).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("ignores an erroring entry for a version the NodeWright no longer runs", func() {
+			old := v1alpha1.PackageRef{Name: pkg.Name, Version: "0.9.0"}
+			node := introspect(v1alpha1.StatusPaused, old, v1alpha1.StateErroring, nil, true)
+			Expect(node.Status()).To(Equal(v1alpha1.StatusWaiting))
 		})
 	})
 
@@ -2713,14 +2819,14 @@ var _ = Describe("Compartment Status Tests", func() {
 				expected.CompletedNodes, expected.FailedNodes = 0, 0
 				rollout := rebuild()
 
-				Expect(evaluateCompletedBatches(rollout, nil)).To(BeFalse())
+				Expect(evaluateCompletedBatches(rollout, nil, nil, nil)).To(BeFalse())
 				Expect(rollout.GetSkyhook().Updated).To(BeTrue())
 				record = rollout.GetSkyhook().NodeWright.DeepCopy()
 				Expect(record.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState).To(Equal(&expected))
 
 				reloaded := rebuild()
 				Expect(reloaded.GetCompartments()[v1alpha1.DefaultCompartmentName].GetBatchState()).To(Equal(expected))
-				Expect(evaluateCompletedBatches(reloaded, nil)).To(BeFalse())
+				Expect(evaluateCompletedBatches(reloaded, nil, nil, nil)).To(BeFalse())
 				Expect(reloaded.GetSkyhook().Updated).To(BeFalse())
 			},
 			Entry("completed nodes left", 2, 0, false),
@@ -2732,12 +2838,12 @@ var _ = Describe("Compartment Status Tests", func() {
 		It("evaluates later failures after reloading a corrected checkpoint", func() {
 			record.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState.FailedNodes = 88
 			rollout := rebuild()
-			Expect(evaluateCompletedBatches(rollout, nil)).To(BeFalse())
+			Expect(evaluateCompletedBatches(rollout, nil, nil, nil)).To(BeFalse())
 			record = rollout.GetSkyhook().NodeWright.DeepCopy()
 
 			reloaded := rebuild()
 			reloaded.GetNodes()[0].SetStatus(v1alpha1.StatusErroring)
-			Expect(evaluateCompletedBatches(reloaded, nil)).To(BeTrue())
+			Expect(evaluateCompletedBatches(reloaded, nil, nil, nil)).To(BeTrue())
 			batch := reloaded.GetSkyhook().Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState
 			Expect(batch.CurrentBatch).To(Equal(5))
 			Expect(batch.FailedNodes).To(Equal(1))
@@ -2749,7 +2855,7 @@ var _ = Describe("Compartment Status Tests", func() {
 		It("persists first-batch initialization without advancing the strategy", func() {
 			record.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState.CurrentBatch = 0
 			rollout := rebuild()
-			Expect(evaluateCompletedBatches(rollout, nil)).To(BeFalse())
+			Expect(evaluateCompletedBatches(rollout, nil, nil, nil)).To(BeFalse())
 			batch := rollout.GetSkyhook().Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState
 			Expect(batch.CurrentBatch).To(Equal(1))
 			Expect(batch.ConsecutiveFailures).To(Equal(1))
@@ -2787,7 +2893,7 @@ var _ = Describe("Compartment Status Tests", func() {
 			}
 
 			// All members leave. Persist a new zero baseline without advancing the strategy.
-			Expect(evaluateCompletedBatches(rollout, nil)).To(BeFalse())
+			Expect(evaluateCompletedBatches(rollout, nil, nil, nil)).To(BeFalse())
 			saved := rollout.GetSkyhook().Status.CompartmentStatuses["moving"]
 			Expect(saved.Matched).To(Equal(0))
 			Expect(saved.BatchState.CompletedNodes).To(Equal(0))
@@ -2812,7 +2918,7 @@ var _ = Describe("Compartment Status Tests", func() {
 				returned.AddNode(node)
 			}
 			rollout.compartments["moving"] = returned
-			Expect(evaluateCompletedBatches(rollout, previousNodeStatus)).To(BeFalse())
+			Expect(evaluateCompletedBatches(rollout, previousNodeStatus, nil, nil)).To(BeFalse())
 			rebased := rollout.GetSkyhook().Status.CompartmentStatuses["moving"].BatchState
 			Expect(rebased.CompletedNodes).To(Equal(4))
 			Expect(rebased.CurrentBatch).To(Equal(4))
@@ -2845,7 +2951,7 @@ var _ = Describe("Compartment Status Tests", func() {
 					compartments: map[string]*wrapper.Compartment{"moving": compartment},
 				}
 
-				Expect(evaluateCompletedBatches(rollout, previousNodeStatus)).To(BeFalse())
+				Expect(evaluateCompletedBatches(rollout, previousNodeStatus, nil, nil)).To(BeFalse())
 				batch := rollout.GetSkyhook().Status.CompartmentStatuses["moving"].BatchState
 				Expect(batch.CompletedNodes).To(Equal(1))
 				Expect(batch.CurrentBatch).To(Equal(4))
@@ -2890,7 +2996,7 @@ var _ = Describe("Compartment Status Tests", func() {
 				compartments: map[string]*wrapper.Compartment{"moving": compartment},
 			}
 
-			Expect(evaluateCompletedBatches(rollout, previousNodeStatus)).To(BeTrue())
+			Expect(evaluateCompletedBatches(rollout, previousNodeStatus, nil, nil)).To(BeTrue())
 			batch := rollout.GetSkyhook().Status.CompartmentStatuses["moving"].BatchState
 			Expect(batch.CurrentBatch).To(Equal(5))
 			Expect(batch.FailedNodes).To(Equal(2))
@@ -2899,12 +3005,85 @@ var _ = Describe("Compartment Status Tests", func() {
 			Expect(batch.LastBatchSize).To(Equal(2))
 		})
 
+		// churned builds a fixed-strategy rollout whose last batch had one failure, now held by
+		// node-0, under membership that matched before this reconcile. failed stands in for
+		// batchFailure: node-0's failure stays counted whatever status hides it.
+		churned := func(matched int, statuses map[string]v1alpha1.Status) (*skyhookNodes, wrapper.NodeFailed) {
+			GinkgoHelper()
+			state := v1alpha1.BatchProcessingState{
+				CurrentBatch: 2, FailedNodes: 1, ConsecutiveFailures: 1, LastBatchSize: 1, LastBatchFailed: true,
+			}
+			nodewright := &v1alpha1.NodeWright{Status: v1alpha1.NodeWrightStatus{
+				Status: v1alpha1.StatusInProgress,
+				CompartmentStatuses: map[string]v1alpha1.CompartmentStatus{
+					"churn": {Matched: matched, BatchState: &state},
+				},
+			}}
+			compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{
+				Name: "churn", Budget: v1alpha1.DeploymentBudget{Count: kptr.To(4)},
+				Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{
+					InitialBatch: kptr.To(1), BatchThreshold: kptr.To(100),
+					FailureThreshold: kptr.To(2), SafetyLimit: kptr.To(100),
+				}},
+			}, &state)
+			for _, name := range []string{"node-0", "node-1", "node-2"} {
+				status, ok := statuses[name]
+				if !ok {
+					continue
+				}
+				node := wrapperMock.NewMockSkyhookNode(GinkgoT())
+				node.EXPECT().GetNode().Return(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}).Maybe()
+				node.EXPECT().IsComplete().Return(false).Maybe()
+				node.EXPECT().Status().Return(status).Maybe()
+				compartment.AddNode(node)
+			}
+			rollout := &skyhookNodes{
+				skyhook:      wrapper.NewSkyhookWrapper(nodewright),
+				compartments: map[string]*wrapper.Compartment{"churn": compartment},
+			}
+			failed := func(node wrapper.SkyhookNode) bool {
+				return node.Status() == v1alpha1.StatusErroring || node.GetNode().Name == "node-0"
+			}
+			return rollout, failed
+		}
+
+		DescribeTable("absorbs a joining node's failure while a counted failure is hidden",
+			func(hidden v1alpha1.Status) {
+				rollout, failed := churned(2, map[string]v1alpha1.Status{
+					"node-0": hidden, "node-1": v1alpha1.StatusWaiting, "node-2": v1alpha1.StatusErroring,
+				})
+				previousNodeStatus := map[string]v1alpha1.Status{"node-0": hidden, "node-1": v1alpha1.StatusWaiting}
+
+				Expect(evaluateCompletedBatches(rollout, previousNodeStatus, failed, nil)).To(BeFalse())
+				batch := rollout.GetSkyhook().Status.CompartmentStatuses["churn"].BatchState
+				Expect(batch.FailedNodes).To(Equal(2), "node-2 arrived failed and is absorbed as churn")
+				Expect(batch.ConsecutiveFailures).To(Equal(1))
+				Expect(batch.ShouldStop).To(BeFalse())
+				Expect(batch.CurrentBatch).To(Equal(2))
+			},
+			Entry("held at blocked", v1alpha1.StatusBlocked),
+			Entry("held at waiting", v1alpha1.StatusWaiting),
+		)
+
+		It("keeps a hidden failure counted when another node leaves the compartment", func() {
+			rollout, failed := churned(3, map[string]v1alpha1.Status{
+				"node-0": v1alpha1.StatusDisabled, "node-1": v1alpha1.StatusWaiting,
+			})
+			previousNodeStatus := map[string]v1alpha1.Status{"node-0": v1alpha1.StatusDisabled, "node-1": v1alpha1.StatusWaiting}
+
+			Expect(evaluateCompletedBatches(rollout, previousNodeStatus, failed, nil)).To(BeFalse())
+			batch := rollout.GetSkyhook().Status.CompartmentStatuses["churn"].BatchState
+			Expect(batch.FailedNodes).To(Equal(1))
+			Expect(batch.ConsecutiveFailures).To(Equal(1))
+			Expect(batch.ShouldStop).To(BeFalse())
+		})
+
 		It("leaves completed-rollout batch state unchanged", func() {
 			record.Status.Status = v1alpha1.StatusComplete
 			record.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState.CompletedNodes = 10
 			rollout := rebuild()
 			before := rollout.GetSkyhook().Status.DeepCopy()
-			Expect(evaluateCompletedBatches(rollout, nil)).To(BeFalse())
+			Expect(evaluateCompletedBatches(rollout, nil, nil, nil)).To(BeFalse())
 			Expect(rollout.GetSkyhook().Status).To(Equal(*before))
 			Expect(rollout.GetSkyhook().Updated).To(BeFalse())
 		})
@@ -2916,7 +3095,7 @@ var _ = Describe("Compartment Status Tests", func() {
 				// This table isolates batch persistence; SetStatus itself marks the Skyhook dirty.
 				rollout.GetSkyhook().Updated = false
 				beforeBatch := rollout.GetCompartments()[v1alpha1.DefaultCompartmentName].GetBatchState()
-				Expect(evaluateCompletedBatches(rollout, nil)).To(BeFalse())
+				Expect(evaluateCompletedBatches(rollout, nil, nil, nil)).To(BeFalse())
 				Expect(rollout.GetCompartments()[v1alpha1.DefaultCompartmentName].GetBatchState()).To(Equal(beforeBatch))
 			},
 			Entry("no progress", v1alpha1.StatusWaiting),
@@ -4292,7 +4471,7 @@ var _ = Describe("NodePicker and the node lifecycle taints", func() {
 			node.GetNode().Spec.Taints = lifecycleTaints
 		}
 		for range 3 {
-			IntrospectSkyhook(state, cluster.skyhooks, nil, testLogger)
+			IntrospectSkyhook(state, cluster.skyhooks, nil, nil, testLogger)
 			picked := NewNodePicker(testLogger, nil).SelectNodes(state, nil, nil)
 			Expect(picked).To(ConsistOf(first), "the rebooting nodes must keep their batch slots")
 			for _, node := range first {
@@ -4303,5 +4482,325 @@ var _ = Describe("NodePicker and the node lifecycle taints", func() {
 		condition := findSkyhookStatusCondition(state.GetSkyhook().Status.Conditions, wrapper.SkyhookConditionTaintNotTolerable)
 		Expect(condition).NotTo(BeNil())
 		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+	})
+})
+
+var _ = Describe("batch accounting across a status the operator imposes", func() {
+	demo := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "demo", Version: "1.0.0"}, Image: "example/demo:1.0.0"}
+	reboot := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "reboot", Version: "1.0.0"}, Image: "example/reboot:1.0.0"}
+
+	// build returns the rollout after its first batch under a fixed strategy with failureThreshold 2:
+	// node-a failed and node-b completed, so ConsecutiveFailures is 1, and node-c has not run. The
+	// extra NodeWrights share the cluster; one labeled shared=true selects node-a.
+	build := func(extra ...v1alpha1.NodeWright) (SkyhookNodes, []SkyhookNodes) {
+		GinkgoHelper()
+		rollout := v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: "rollout", Annotations: map[string]string{}},
+			Spec: v1alpha1.NodeWrightSpec{
+				Priority:         2,
+				DeploymentPolicy: "fixed",
+				Packages:         v1alpha1.Packages{demo.Name: demo},
+			},
+			Status: v1alpha1.NodeWrightStatus{
+				Status: v1alpha1.StatusInProgress,
+				CompartmentStatuses: map[string]v1alpha1.CompartmentStatus{
+					v1alpha1.DefaultCompartmentName: {
+						Matched: 3,
+						BatchState: &v1alpha1.BatchProcessingState{
+							CurrentBatch: 2, CompletedNodes: 1, FailedNodes: 1, ConsecutiveFailures: 1,
+							LastBatchSize: 2, LastBatchFailed: true,
+						},
+					},
+				},
+			},
+		}
+		policies := &v1alpha1.DeploymentPolicyList{Items: []v1alpha1.DeploymentPolicy{{
+			ObjectMeta: metav1.ObjectMeta{Name: "fixed"},
+			Spec: v1alpha1.DeploymentPolicySpec{Default: v1alpha1.PolicyDefault{
+				Budget: v1alpha1.DeploymentBudget{Count: kptr.To(3)},
+				Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{
+					InitialBatch: kptr.To(2), BatchThreshold: kptr.To(100),
+					FailureThreshold: kptr.To(2), SafetyLimit: kptr.To(100),
+				}},
+			}},
+		}}}
+		nodes := &corev1.NodeList{Items: []corev1.Node{
+			{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"shared": "true"}}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "node-b"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "node-c"}},
+		}}
+		cluster, err := BuildState(&v1alpha1.NodeWrightList{Items: append([]v1alpha1.NodeWright{rollout}, extra...)}, nodes, policies)
+		Expect(err).NotTo(HaveOccurred())
+		var lower SkyhookNodes
+		for _, s := range cluster.skyhooks {
+			if s.GetSkyhook().Name == "rollout" {
+				lower = s
+			}
+		}
+		_, failed := lower.GetNode("node-a")
+		Expect(failed.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateErroring, v1alpha1.StageConfig, 0, "")).To(Succeed())
+		failed.SetStatus(v1alpha1.StatusErroring)
+		_, complete := lower.GetNode("node-b")
+		Expect(complete.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+		complete.SetStatus(v1alpha1.StatusComplete)
+		_, pending := lower.GetNode("node-c")
+		pending.SetStatus(v1alpha1.StatusWaiting)
+		return lower, cluster.skyhooks
+	}
+
+	batch := func(rollout SkyhookNodes) v1alpha1.BatchProcessingState {
+		GinkgoHelper()
+		return *rollout.GetSkyhook().Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState
+	}
+
+	// toggle sets or clears a NodeWright annotation such as pause or disable.
+	toggle := func(key string) func(bool) func(SkyhookNodes, wrapper.SkyhookNode) {
+		return func(set bool) func(SkyhookNodes, wrapper.SkyhookNode) {
+			return func(rollout SkyhookNodes, _ wrapper.SkyhookNode) {
+				if set {
+					rollout.GetSkyhook().Annotations[v1alpha1.METADATA_PREFIX+"/"+key] = "true"
+				} else {
+					delete(rollout.GetSkyhook().Annotations, v1alpha1.METADATA_PREFIX+"/"+key)
+				}
+			}
+		}
+	}
+	disable, pause := toggle("disable"), toggle("pause")
+	ignore := func(set bool) func(SkyhookNodes, wrapper.SkyhookNode) {
+		return func(_ SkyhookNodes, node wrapper.SkyhookNode) {
+			if set {
+				node.GetNode().Labels[v1alpha1.METADATA_PREFIX+"/ignore"] = "true"
+			} else {
+				delete(node.GetNode().Labels, v1alpha1.METADATA_PREFIX+"/ignore")
+			}
+		}
+	}
+
+	DescribeTable("batchFailure counts the nodes the restore would set back to erroring",
+		// node-a's demo entry reads erroring at config; stage names the stage of the Job given.
+		func(status v1alpha1.Status, stage v1alpha1.Stage, outcome jobOutcome, want bool) {
+			rollout, _ := build()
+			_, node := rollout.GetNode("node-a")
+			node.SetStatus(status)
+			jobs := packageJobs{}
+			if outcome != 0 {
+				jobs.add("node-a", "demo-1.0.0", stage, outcome)
+			}
+			Expect(batchFailure(rollout, jobs)(node)).To(Equal(want))
+		},
+		Entry("erroring", v1alpha1.StatusErroring, v1alpha1.Stage(""), jobOutcome(0), true),
+		Entry("erroring with a Job in flight", v1alpha1.StatusErroring, v1alpha1.StageConfig, jobInFlight, true),
+		Entry("paused", v1alpha1.StatusPaused, v1alpha1.Stage(""), jobOutcome(0), true),
+		Entry("disabled", v1alpha1.StatusDisabled, v1alpha1.Stage(""), jobOutcome(0), true),
+		Entry("blocked", v1alpha1.StatusBlocked, v1alpha1.Stage(""), jobOutcome(0), true),
+		Entry("waiting", v1alpha1.StatusWaiting, v1alpha1.Stage(""), jobOutcome(0), true),
+		Entry("waiting with a Job in flight", v1alpha1.StatusWaiting, v1alpha1.StageConfig, jobInFlight, false),
+		Entry("waiting with a Job in flight for another stage", v1alpha1.StatusWaiting, v1alpha1.StageApply, jobInFlight, true),
+		// The Job controller records a success on the node before it marks the Job, so the
+		// erroring entry is a read of the node from before that success.
+		Entry("waiting with the stage's success recorded", v1alpha1.StatusWaiting, v1alpha1.StageConfig, jobSucceeded, false),
+		Entry("waiting with another stage's success recorded", v1alpha1.StatusWaiting, v1alpha1.StageApply, jobSucceeded, true),
+		Entry("in progress, which the operator does not impose", v1alpha1.StatusInProgress, v1alpha1.Stage(""), jobOutcome(0), false),
+		Entry("unknown, which the operator does not impose", v1alpha1.StatusUnknown, v1alpha1.Stage(""), jobOutcome(0), false),
+	)
+
+	It("batchFailure does not count a hidden node with no failed package", func() {
+		rollout, _ := build()
+		_, pending := rollout.GetNode("node-c")
+		Expect(pending.Status()).To(Equal(v1alpha1.StatusWaiting))
+		Expect(batchFailure(rollout, nil)(pending)).To(BeFalse())
+	})
+
+	// While hidden, Reconcile introspects a disabled NodeWright or a blocked node as usual, but for a
+	// paused NodeWright it only updates the pause status and moves on.
+	introspect := func(rollout SkyhookNodes, all []SkyhookNodes) {
+		IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+	}
+	paused := func(rollout SkyhookNodes, _ []SkyhookNodes) {
+		UpdateSkyhookPauseStatus(rollout, testLogger)
+	}
+
+	DescribeTable("does not score the restored failure as a new failed batch",
+		func(hide, show func(SkyhookNodes, wrapper.SkyhookNode), hidden v1alpha1.Status, whileHidden func(SkyhookNodes, []SkyhookNodes)) {
+			rollout, all := build()
+			_, failed := rollout.GetNode("node-a")
+			IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+			Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+
+			hide(rollout, failed)
+			whileHidden(rollout, all)
+			Expect(failed.Status()).To(Equal(hidden))
+			Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+
+			show(rollout, failed)
+			IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+			Expect(failed.Status()).To(Equal(v1alpha1.StatusErroring))
+			state := batch(rollout)
+			Expect(state.ConsecutiveFailures).To(Equal(1))
+			Expect(state.ShouldStop).To(BeFalse())
+			Expect(state.FailedNodes).To(Equal(1))
+			Expect(state.CurrentBatch).To(Equal(2))
+		},
+		Entry("disable, then enable", disable(true), disable(false), v1alpha1.StatusDisabled, introspect),
+		Entry("ignore label set, then removed", ignore(true), ignore(false), v1alpha1.StatusBlocked, introspect),
+		Entry("pause, then resume", pause(true), pause(false), v1alpha1.StatusPaused, paused),
+	)
+
+	It("does not score the restored failure after a higher-priority NodeWright completes on the node", func() {
+		higher := v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: "higher"},
+			Spec: v1alpha1.NodeWrightSpec{
+				Priority:     1,
+				NodeSelector: metav1.LabelSelector{MatchLabels: map[string]string{"shared": "true"}},
+				Packages:     v1alpha1.Packages{reboot.Name: reboot},
+			},
+		}
+		rollout, all := build(higher)
+		_, failed := rollout.GetNode("node-a")
+		IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+		Expect(failed.Status()).To(Equal(v1alpha1.StatusWaiting))
+		Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+
+		for _, s := range all {
+			if s.GetSkyhook().Name == "higher" {
+				_, inHigher := s.GetNode("node-a")
+				Expect(inHigher.Upsert(reboot.PackageRef, reboot.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+			}
+		}
+		IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+		Expect(failed.Status()).To(Equal(v1alpha1.StatusErroring))
+		state := batch(rollout)
+		Expect(state.ConsecutiveFailures).To(Equal(1))
+		Expect(state.ShouldStop).To(BeFalse())
+	})
+
+	It("counts a failure that happens while the node is disabled once", func() {
+		rollout, all := build()
+		_, running := rollout.GetNode("node-c")
+		Expect(running.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateInProgress, v1alpha1.StageApply, 0, "")).To(Succeed())
+		running.SetStatus(v1alpha1.StatusInProgress)
+		IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+		Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+
+		disable(true)(rollout, running)
+		Expect(running.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateErroring, v1alpha1.StageApply, 0, "")).To(Succeed())
+		IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+		Expect(running.Status()).To(Equal(v1alpha1.StatusDisabled))
+		Expect(batch(rollout).ConsecutiveFailures).To(Equal(2), "the failure is real and counts while the node is hidden")
+
+		disable(false)(rollout, running)
+		IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+		Expect(running.Status()).To(Equal(v1alpha1.StatusErroring))
+		Expect(batch(rollout).ConsecutiveFailures).To(Equal(2), "restoring erroring does not count it again")
+	})
+
+	It("does not count an attempt a Job is still retrying while the node is disabled", func() {
+		rollout, all := build()
+		_, running := rollout.GetNode("node-c")
+		Expect(running.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateInProgress, v1alpha1.StageApply, 0, "")).To(Succeed())
+		running.SetStatus(v1alpha1.StatusInProgress)
+		IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+
+		retrying := packageJobs{}
+		retrying.add("node-c", "demo-1.0.0", v1alpha1.StageApply, jobInFlight)
+		disable(true)(rollout, running)
+		Expect(running.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateErroring, v1alpha1.StageApply, 1, "")).To(Succeed())
+		IntrospectSkyhook(rollout, all, nil, retrying, testLogger)
+		Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+
+		disable(false)(rollout, running)
+		IntrospectSkyhook(rollout, all, nil, retrying, testLogger)
+		Expect(running.Status()).NotTo(Equal(v1alpha1.StatusErroring))
+		Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+	})
+
+	DescribeTable("batchHeldByJobs holds the batch until every node's Jobs settle",
+		// node-a's demo entry reads erroring at config.
+		func(nodeName string, stage v1alpha1.Stage, outcome jobOutcome, want bool) {
+			rollout, _ := build()
+			jobs := packageJobs{}
+			jobs.add(nodeName, "demo-1.0.0", stage, outcome)
+			Expect(batchHeldByJobs(rollout.GetCompartments()[v1alpha1.DefaultCompartmentName], rollout, jobs)).To(Equal(want))
+		},
+		Entry("a Job in flight", "node-c", v1alpha1.StageApply, jobInFlight, true),
+		Entry("a recorded success the node's entry does not show yet", "node-a", v1alpha1.StageConfig, jobSucceeded, true),
+		Entry("a recorded success for a stage the entry has left", "node-a", v1alpha1.StageApply, jobSucceeded, false),
+		Entry("a recorded success the node's entry shows", "node-b", v1alpha1.StageConfig, jobSucceeded, false),
+		Entry("a Job in flight on a node outside the compartment", "node-z", v1alpha1.StageApply, jobInFlight, false),
+	)
+
+	It("batchHeldByJobs holds nothing back without Jobs", func() {
+		rollout, _ := build()
+		Expect(batchHeldByJobs(rollout.GetCompartments()[v1alpha1.DefaultCompartmentName], rollout, nil)).To(BeFalse())
+	})
+
+	// erroredSinceLastPass records, as the Job controller does when a stage fails for good, a
+	// failed entry on the node and an erroring status on the node alone. The NodeWright status
+	// keeps what the last pass wrote.
+	erroredSinceLastPass := func(node wrapper.SkyhookNode) {
+		GinkgoHelper()
+		Expect(node.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateErroring, v1alpha1.StageApply, 3, "")).To(Succeed())
+		node.GetNode().Annotations[v1alpha1.METADATA_PREFIX+"/status_rollout"] = string(v1alpha1.StatusErroring)
+	}
+	// joined makes the next pass see one more node in the compartment than the last pass matched.
+	joined := func(rollout SkyhookNodes) {
+		statuses := rollout.GetSkyhook().Status.CompartmentStatuses
+		compartment := statuses[v1alpha1.DefaultCompartmentName]
+		compartment.Matched--
+		statuses[v1alpha1.DefaultCompartmentName] = compartment
+	}
+
+	DescribeTable("scores a failure that lands while the node is hidden, even as a node joins",
+		func(hide func(SkyhookNodes, wrapper.SkyhookNode), hidden v1alpha1.Status) {
+			rollout, all := build()
+			_, running := rollout.GetNode("node-c")
+			Expect(running.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateInProgress, v1alpha1.StageApply, 0, "")).To(Succeed())
+			running.SetStatus(v1alpha1.StatusInProgress)
+			retrying := packageJobs{}
+			retrying.add("node-c", "demo-1.0.0", v1alpha1.StageApply, jobInFlight)
+			hide(rollout, running)
+			IntrospectSkyhook(rollout, all, nil, retrying, testLogger)
+			Expect(running.Status()).To(Equal(hidden))
+			Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+
+			erroredSinceLastPass(running)
+			joined(rollout)
+			IntrospectSkyhook(rollout, all, nil, packageJobs{}, testLogger)
+			Expect(running.Status()).To(Equal(hidden))
+			state := batch(rollout)
+			Expect(state.ConsecutiveFailures).To(Equal(2), "the failure is new, not one the joining node carried in")
+			Expect(state.LastBatchFailed).To(BeTrue())
+			Expect(state.FailedNodes).To(Equal(2))
+		},
+		Entry("blocked by the ignore label", ignore(true), v1alpha1.StatusBlocked),
+		Entry("disabled", disable(true), v1alpha1.StatusDisabled),
+	)
+
+	It("scores a batch only once a Job hidden behind a disable settles", func() {
+		rollout, all := build()
+		// The first batch is still running: node-a has failed for good and node-b's Job retries.
+		rollout.GetCompartments()[v1alpha1.DefaultCompartmentName].BatchState = v1alpha1.BatchProcessingState{CurrentBatch: 1}
+		_, retrying := rollout.GetNode("node-b")
+		Expect(retrying.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateErroring, v1alpha1.StageApply, 1, "")).To(Succeed())
+		retrying.SetStatus(v1alpha1.StatusInProgress)
+		inFlight := packageJobs{}
+		inFlight.add("node-b", "demo-1.0.0", v1alpha1.StageApply, jobInFlight)
+
+		disable(true)(rollout, retrying)
+		IntrospectSkyhook(rollout, all, nil, inFlight, testLogger)
+		Expect(retrying.Status()).To(Equal(v1alpha1.StatusDisabled))
+		state := batch(rollout)
+		Expect(state.CurrentBatch).To(Equal(1), "node-b's Job is still running, so the batch is not scored")
+		Expect(state.ConsecutiveFailures).To(Equal(0))
+
+		// node-b's retry succeeds and the Job controller records it.
+		Expect(retrying.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, 1, "")).To(Succeed())
+		recorded := packageJobs{}
+		recorded.add("node-b", "demo-1.0.0", v1alpha1.StageConfig, jobSucceeded)
+		IntrospectSkyhook(rollout, all, nil, recorded, testLogger)
+		state = batch(rollout)
+		Expect(state.CurrentBatch).To(Equal(2))
+		Expect(state.LastBatchSize).To(Equal(2), "one batch of both admitted nodes")
+		Expect(state.ConsecutiveFailures).To(Equal(1))
 	})
 })
