@@ -1376,7 +1376,7 @@ func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtime
 	}
 
 	// Evaluate completed batches for compartments with deployment policies
-	if evaluateCompletedBatches(skyhook, previousNodeStatus) {
+	if evaluateCompletedBatches(skyhook, previousNodeStatus, batchFailure(skyhook, inFlight)) {
 		change = true
 	}
 
@@ -1389,7 +1389,8 @@ func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtime
 // evaluateCompletedBatches checks if any compartment batches are complete and evaluates them.
 // It returns true only when rollout state advances; checkpoint/status bookkeeping is
 // persisted separately and must not force the controller to abandon the rest of a reconcile.
-func evaluateCompletedBatches(skyhook SkyhookNodes, previousNodeStatus map[string]v1alpha1.Status) bool {
+// failed decides which nodes count as failed; a nil failed counts the nodes that read Erroring.
+func evaluateCompletedBatches(skyhook SkyhookNodes, previousNodeStatus map[string]v1alpha1.Status, failed wrapper.NodeFailed) bool {
 	compartments := skyhook.GetCompartments()
 	if len(compartments) == 0 {
 		return false // No compartments to evaluate
@@ -1411,10 +1412,10 @@ func evaluateCompletedBatches(skyhook SkyhookNodes, previousNodeStatus map[strin
 		// evaluate any residual progress in this same reconcile.
 		if previous, exists := statuses[name]; exists && previous.Matched != len(compartment.GetNodes()) {
 			membershipDelta := len(compartment.GetNodes()) - previous.Matched
-			compartment.RebaselineBatchCheckpoints(membershipDelta, previousNodeStatus)
+			compartment.RebaselineBatchCheckpoints(membershipDelta, previousNodeStatus, failed)
 		}
 
-		if isComplete, successCount, failureCount := compartment.EvaluateCurrentBatch(); isComplete {
+		if isComplete, successCount, failureCount := compartment.EvaluateCurrentBatch(failed); isComplete {
 			batchSize := successCount + failureCount
 
 			// Preserve the existing blocked-node semantics while membership churn is
@@ -1569,6 +1570,19 @@ func hasFailedPackage(node wrapper.SkyhookNode, skyhook SkyhookNodes, inFlight p
 		}
 	}
 	return false
+}
+
+// batchFailure counts a node as failed for its batch when it reads erroring, or when a status the
+// operator imposes hides a package that failed for good. The node then stays counted while it is
+// paused, disabled, blocked or waiting, so the erroring status IntrospectNode restores afterwards
+// is not scored again as a new failed batch. A failure that happens while the node is hidden is
+// counted once, as soon as no Job is retrying it.
+func batchFailure(skyhook SkyhookNodes, inFlight packageJobsInFlight) wrapper.NodeFailed {
+	return func(node wrapper.SkyhookNode) bool {
+		status := node.Status()
+		return status == v1alpha1.StatusErroring ||
+			(isSkyhookControlledNodeStatus(status) && hasFailedPackage(node, skyhook, inFlight))
+	}
 }
 
 func UpdateSkyhookPauseStatus(skyhook SkyhookNodes, logger logr.Logger) bool {

@@ -147,7 +147,7 @@ var _ = Describe("Compartment", func() {
 				newMockNode(GinkgoT(), "error", v1alpha1.StatusErroring, false, skyhook),
 			)
 
-			complete, successes, failures := compartment.EvaluateCurrentBatch()
+			complete, successes, failures := compartment.EvaluateCurrentBatch(nil)
 			Expect(complete).To(BeTrue())
 			Expect(successes).To(Equal(1))
 			Expect(failures).To(Equal(0))
@@ -165,7 +165,7 @@ var _ = Describe("Compartment", func() {
 				newMockNode(GinkgoT(), "error", v1alpha1.StatusErroring, false, skyhook),
 			)
 
-			complete, successes, failures := compartment.EvaluateCurrentBatch()
+			complete, successes, failures := compartment.EvaluateCurrentBatch(nil)
 			Expect(complete).To(BeFalse())
 			Expect(successes).To(BeZero())
 			Expect(failures).To(BeZero())
