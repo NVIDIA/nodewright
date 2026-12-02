@@ -105,6 +105,16 @@ controllerManager:
       ## shutdown restarts it; jobStageTimeout bounds it instead. See "A failing interrupt" under
       ## stageTimeout in docs/user-guide/custom-resource.md.
       jobBackoffLimit: "3"
+      ## nodeMetadataConfigMaps: "true" keeps a <nodewright>-<node>-metadata ConfigMap for each node
+      ## a NodeWright selects, holding the node's labels and annotations and the NodeWright's
+      ## packages, and mounts it into package pods, where a script reads it at
+      ## ${SKYHOOK_DIR}/node-metadata/. Off by default: nothing in NodeWright reads these files, and
+      ## on a large cluster they are most of its ConfigMaps, all held in the operator's cache. With
+      ## "false" the operator writes and mounts none, and deletes the ones it wrote before. Set
+      ## "true" only if one of your packages reads ${SKYHOOK_DIR}/node-metadata/. Like jobStageTimeout,
+      ## the mount is fixed when a stage's Job is created: turning it on does not add it to a stage
+      ## already running. Clear that Job (`kubectl nodewright package rerun`) to apply it there.
+      nodeMetadataConfigMaps: "false"
       ## MIGRATION-SHIM (skyhook.nvidia.com -> nodewright.nvidia.com rename):
       ## publishLegacyMetrics: "true" keeps the deprecated skyhook_* metric series exported alongside
       ## the current nodewright_* ones, so existing Grafana dashboards and Prometheus alerts keep

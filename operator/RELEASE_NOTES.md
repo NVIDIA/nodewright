@@ -5,6 +5,10 @@ For the full commit-level log see CHANGELOG.md.
 
 ## Unreleased
 
+### Behavior Changes
+
+- **The per-node metadata ConfigMaps are now off by default, and upgrading deletes them.** The operator used to keep a `<nodewright>-<node>-metadata` ConfigMap for each node a NodeWright selects and mount it into every package pod at `/skyhook-package/node-metadata`, so a script could read the node's labels and annotations and the NodeWright's packages at `${SKYHOOK_DIR}/node-metadata/`. Nothing in NodeWright reads those files, and on a large cluster they are most of its ConfigMaps, all held in the operator's cache. The operator now writes and mounts none, and before each stage that runs a package's scripts it removes the `node-metadata/` an earlier stage copied into the package's directory on the node, so no script reads a stale copy. After the upgrade it deletes the ConfigMaps it wrote. It keeps any that an unfinished Job still references until that Job finishes, and a paused NodeWright's until it is resumed. **You will notice this if** a package of yours reads `${SKYHOOK_DIR}/node-metadata/`: the directory is no longer there. Set `NODE_METADATA_CONFIGMAPS=true` (chart: `controllerManager.manager.env.nodeMetadataConfigMaps: "true"`) before upgrading to keep them. See [Side-loading](../docs/architecture/lifecycle.md#side-loading-what-a-script-can-actually-see).
+
 ## operator/v0.22.0 - 2026-11-25
 
 ### Upgrade Notes
