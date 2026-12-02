@@ -282,10 +282,11 @@ CHAINSAW_ARGS:=--exec-timeout 30s --parallel 1
 POOL_NON_DEFAULT := interrupt uninstall lifecycle
 POOL_NOTIN_SELECTOR := pool notin ($(shell echo $(POOL_NON_DEFAULT) | tr ' ' ','))
 
-e2e-tests: chainsaw install run build-cli ensure-test-symlinks prepare-metrics-test-access ## Run end to end tests. Set POOL=<name> to run a single pool; unset runs all.
+e2e-tests: chainsaw install build-cli ensure-test-symlinks prepare-metrics-test-access ## Run end to end tests. Set POOL=<name> to run a single pool; unset runs all.
 	## requires a cluster to be running with access
 	## locally use kind to create clusters
 	## in ci, the plan current is to have a real cluster, and create a node pool for testing
+	$(MAKE) run
 ifeq ($(POOL),core)
 	SKYHOOK_NAMESPACE=$(SKYHOOK_NAMESPACE) METRICS_TEST_SERVICE_ACCOUNT=$(METRICS_TEST_SERVICE_ACCOUNT) $(CHAINSAW) test --test-dir ../k8s-tests/chainsaw/nodewright --selector '$(POOL_NOTIN_SELECTOR)' $(CHAINSAW_ARGS)
 else ifneq ($(POOL),)
@@ -296,9 +297,10 @@ endif
 	$(MAKE) kill
 	go tool covdata textfmt -i=$(REPORTING)/int -o reporting/int.coverprofile
 
-cli-e2e-tests: chainsaw install run build-cli-with-coverage ensure-test-symlinks ## Run CLI end to end tests with coverage.
+cli-e2e-tests: chainsaw install build-cli-with-coverage ensure-test-symlinks ## Run CLI end to end tests with coverage.
 	## Tests the kubectl-nodewright CLI commands against a real cluster
 	## Requires nodes labeled with skyhook.nvidia.com/test-node=skyhooke2e
+	$(MAKE) run
 	@mkdir -p $(REPORTING)/cli-cover
 	@# Ensure bin/nodewright exists (build-cli-with-coverage only creates bin/nodewright-cover)
 	@if [ ! -f bin/nodewright ]; then \
@@ -425,9 +427,10 @@ migration-test: helm push-local-image ## Run the Skyhook->NodeWright upgrade mig
 	LOCAL_OPERATOR_IMG=$(LOCAL_OPERATOR_IMG) HELM=$(HELM) KUBECTL=$(KUBECTL) \
 		../k8s-tests/migration/run.sh
 
-deployment-policy-tests: chainsaw install run ensure-test-symlinks prepare-metrics-test-access ## Run all deployment policy E2E tests (requires 15-node cluster).
+deployment-policy-tests: chainsaw install ensure-test-symlinks prepare-metrics-test-access ## Run all deployment policy E2E tests (requires 15-node cluster).
 	## requires a 15-node cluster to be running with access
 	## use 'make create-deployment-policy-cluster' to create the cluster
+	$(MAKE) run
 	SKYHOOK_NAMESPACE=$(SKYHOOK_NAMESPACE) METRICS_TEST_SERVICE_ACCOUNT=$(METRICS_TEST_SERVICE_ACCOUNT) $(CHAINSAW) test --test-dir ../k8s-tests/chainsaw/deployment-policy $(CHAINSAW_ARGS)
 	$(MAKE) kill
 	go tool covdata textfmt -i=$(REPORTING)/int -o reporting/int.coverprofile
