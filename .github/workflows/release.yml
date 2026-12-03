@@ -216,9 +216,59 @@ jobs:
           fi
           gh release upload "${GITHUB_REF_NAME}" "${NOTICES_FILE}" --clobber
 
-  publish-chart:
+  chart-vuln-gate:
     if: startsWith(github.ref_name, 'chart/')
-    needs: release
+    name: Chart image vulnerability gate (${{ matrix.image }}, ${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [operator, agent]
+        platform: [linux/amd64, linux/arm64]
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read the pinned image digest
+        id: image
+        env:
+          COMPONENT: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          case "${COMPONENT}" in
+            operator) value_key=image ;;
+            agent) value_key=agent ;;
+            *) echo "::error::unknown chart image ${COMPONENT}"; exit 1 ;;
+          esac
+          repository="$(yq ".controllerManager.manager.${value_key}.repository" chart/values.yaml)"
+          digest="$(yq ".controllerManager.manager.${value_key}.digest" chart/values.yaml)"
+          if [[ -z "${repository}" || ! "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::chart/values.yaml must pin ${COMPONENT} by a sha256 digest"
+            exit 1
+          fi
+          echo "ref=${repository}@${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Scan the pinned ${{ matrix.image }} image
+        uses: ./.github/actions/vuln-gate
+        with:
+          image: ${{ steps.image.outputs.ref }}
+          platform: ${{ matrix.platform }}
+
+  publish-chart:
+    if: >-
+      startsWith(github.ref_name, 'chart/')
+      && needs.chart-vuln-gate.result == 'success'
+    needs: [release, chart-vuln-gate]
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.chart-metadata.outputs.name }}
