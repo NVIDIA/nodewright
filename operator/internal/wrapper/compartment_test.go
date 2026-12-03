@@ -35,6 +35,7 @@ func newMockNode(t FullGinkgoTInterface, name string, status v1alpha1.Status, co
 	mock.EXPECT().GetSkyhook().Return(skyhook).Maybe()
 	mock.EXPECT().Status().Return(status).Maybe()
 	mock.EXPECT().IsComplete().Return(complete).Maybe()
+	mock.EXPECT().State().Return(v1alpha1.NodeState{}, nil).Maybe()
 	return mock
 }
 
@@ -132,6 +133,63 @@ var _ = Describe("Compartment", func() {
 			Expect(state.ConsecutiveFailures).To(Equal(0))
 			Expect(state.CompletedNodes).To(Equal(0))
 			Expect(state.FailedNodes).To(Equal(0))
+		})
+	})
+
+	Context("CanStopOnFailure", func() {
+		// The checkpoint lags the batch in flight, which is scored with every member processed.
+		It("projects progress to the end of the batch in flight", func() {
+			skyhook := &wrapper.Skyhook{NodeWright: &v1alpha1.NodeWright{}}
+			compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{
+				Name: "projected",
+				Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{
+					InitialBatch: ptr.To(2), FailureThreshold: ptr.To(1), SafetyLimit: ptr.To(50),
+				}},
+			}, &v1alpha1.BatchProcessingState{CurrentBatch: 1})
+			compartment.AddNode(newMockNode(GinkgoT(), "erroring", v1alpha1.StatusErroring, false, skyhook))
+			compartment.AddNode(newMockNode(GinkgoT(), "waiting-a", v1alpha1.StatusWaiting, false, skyhook))
+			compartment.AddNode(newMockNode(GinkgoT(), "waiting-b", v1alpha1.StatusWaiting, false, skyhook))
+			compartment.AddNode(newMockNode(GinkgoT(), "waiting-c", v1alpha1.StatusWaiting, false, skyhook))
+			Expect(compartment.CanStopOnFailure()).To(BeTrue(), "1 of 4 is below 50%")
+
+			compartment.AddNode(newMockNode(GinkgoT(), "running", v1alpha1.StatusInProgress, false, skyhook))
+			compartment.AddNode(newMockNode(GinkgoT(), "done", v1alpha1.StatusComplete, true, skyhook))
+			Expect(compartment.CanStopOnFailure()).To(BeFalse(), "3 of 6 once the batch is scored")
+		})
+
+		It("is false without a strategy", func() {
+			compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{Name: "legacy"}, &v1alpha1.BatchProcessingState{})
+			Expect(compartment.CanStopOnFailure()).To(BeFalse())
+		})
+	})
+
+	Context("GetNodesForNextBatch retry of a released node", func() {
+		// A node whose stage timed out leaves the batch and counts as failed, so the fixed strategy
+		// sees every node as processed and forms no new batch. Once its Job is gone the node must
+		// still get another run, or the only way back is a reset.
+		It("admits an erroring node outside the batch once the strategy has nothing left to form", func() {
+			skyhook := &wrapper.Skyhook{NodeWright: &v1alpha1.NodeWright{}}
+			compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{
+				Name:     "retry",
+				Budget:   v1alpha1.DeploymentBudget{Count: ptr.To(1)},
+				Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{InitialBatch: ptr.To(1)}},
+			}, &v1alpha1.BatchProcessingState{CurrentBatch: 3, CompletedNodes: 1, FailedNodes: 1})
+			released := newMockNode(GinkgoT(), "released", v1alpha1.StatusErroring, false, skyhook)
+			compartment.AddNode(newMockNode(GinkgoT(), "complete", v1alpha1.StatusComplete, true, skyhook))
+			compartment.AddNode(released)
+			Expect(compartment.GetNodesForNextBatch(nil)).To(ConsistOf(released))
+			Expect(compartment.GetNodesForNextBatch(func(node wrapper.SkyhookNode) bool { return node.GetNode().Name != "released" })).To(BeEmpty(), "a parked node is not retried")
+		})
+
+		It("caps the retry at the initial batch size", func() {
+			skyhook := &wrapper.Skyhook{NodeWright: &v1alpha1.NodeWright{}}
+			compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{
+				Name:     "retry",
+				Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{InitialBatch: ptr.To(1)}},
+			}, &v1alpha1.BatchProcessingState{CurrentBatch: 2, FailedNodes: 2})
+			compartment.AddNode(newMockNode(GinkgoT(), "released-a", v1alpha1.StatusErroring, false, skyhook))
+			compartment.AddNode(newMockNode(GinkgoT(), "released-b", v1alpha1.StatusErroring, false, skyhook))
+			Expect(compartment.GetNodesForNextBatch(nil)).To(HaveLen(1))
 		})
 	})
 

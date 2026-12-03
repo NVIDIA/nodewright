@@ -55,6 +55,31 @@ func (c *Compartment) GetName() string {
 	return c.Name
 }
 
+// CanStopOnFailure reports whether a failed batch can still stop this compartment's rollout once
+// the batch in flight is scored. Only then is it safe to release the batch slot of a node whose
+// stage timed out.
+//
+// The checkpoint in BatchState moves only when a batch is scored, so it lags a batch whose nodes
+// are still finishing. The batch is scored with every member counted as processed, complete or
+// failed, so progress is projected to that point: a release judged on the checkpoint alone can
+// carry the compartment past safetyLimit, where no failure stops it any more.
+func (c *Compartment) CanStopOnFailure() bool {
+	if c.Strategy == nil {
+		return false
+	}
+	projected := c.BatchState
+	projected.CompletedNodes, projected.FailedNodes = 0, 0
+	for _, node := range c.nodes {
+		switch {
+		case node.IsComplete():
+			projected.CompletedNodes++
+		case node.Status() == v1alpha1.StatusErroring || InCurrentBatch(node):
+			projected.FailedNodes++
+		}
+	}
+	return c.Strategy.CanStopOnFailure(len(c.nodes), &projected)
+}
+
 func (c *Compartment) GetNodes() []SkyhookNode {
 	return c.nodes
 }
@@ -133,7 +158,33 @@ func (c *Compartment) GetNodesForNextBatch(eligible func(SkyhookNode) bool) []Sk
 		return sticky
 	}
 
-	return c.createNewBatch(eligible)
+	if batch := c.createNewBatch(eligible); len(batch) > 0 {
+		return batch
+	}
+	return c.retryBatch(eligible)
+}
+
+// retryBatch admits nodes whose stage timed out and whose Job is gone, so the stage runs again.
+// The strategy counts a failed node as processed, so once every node is complete or failed
+// createNewBatch has no batch left to form and a released node would wait for a reset forever.
+// The retry runs at the strategy's initial batch size, or the budget ceiling without one. A node
+// whose timed-out Job still stands is held and fails eligible, so it is not retried early.
+func (c *Compartment) retryBatch(eligible func(SkyhookNode) bool) []SkyhookNode {
+	size := CalculateCeiling(c.Budget, len(c.nodes))
+	if c.Strategy != nil {
+		size = c.Strategy.CalculateBatchSize(len(c.nodes), &v1alpha1.BatchProcessingState{})
+	}
+	retry := make([]SkyhookNode, 0)
+	for _, node := range c.nodes {
+		if len(retry) >= size {
+			break
+		}
+		if node.IsComplete() || node.Status() != v1alpha1.StatusErroring || (eligible != nil && !eligible(node)) {
+			continue
+		}
+		retry = append(retry, node)
+	}
+	return retry
 }
 
 // currentBatchNodes splits the eligible nodes of the batch in flight into the InProgress ones and
