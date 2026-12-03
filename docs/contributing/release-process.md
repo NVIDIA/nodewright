@@ -402,6 +402,7 @@ Where possible, place a release tag on a commit that touches the component's own
 - [ ] The operator release the chart pins has finished publishing
 - [ ] `chart/values.yaml` pins that operator's tag and index digest, and the agent this line ships
 - [ ] `chart/Chart.yaml` `version` matches the chart tag, including any `-rc.N`, and `appVersion` is the operator version the chart pins
+- [ ] The chart release branch contains the required VEX updates, and the [release gate](#the-release-gate) passes for all four pinned operator and agent image digests (linux/amd64 and linux/arm64) before publication
 - [ ] For a final: the chart changelog cut has merged into the release branch, and nothing else has changed since the validated chart RC
 
 **After tagging:**
