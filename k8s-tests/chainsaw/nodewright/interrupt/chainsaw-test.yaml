@@ -332,3 +332,12 @@ spec:
     ## parallel: configmaps are distinct steady-state resources
     - assert:
         file: assert-cm-b.yaml
+    - error:
+        ## node metadata is off by default, so no per-node metadata ConfigMap is written
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            namespace: nodewright
+            labels:
+              nodewright.nvidia.com/skyhook-node-meta: interrupt
