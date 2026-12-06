@@ -43,10 +43,11 @@ import (
 
 var _ = Describe("Jobs execution swap", func() {
 	const (
-		skyhookName = "gpu-init"
-		nodeName    = "worker-1"
-		namespace   = "skyhook"
-		image       = "ghcr.io/nvidia/skyhook-packages/tuning:1.0.0"
+		skyhookName   = "gpu-init"
+		nodeWrightUID = "gpu-init-uid"
+		nodeName      = "worker-1"
+		namespace     = "skyhook"
+		image         = "ghcr.io/nvidia/skyhook-packages/tuning:1.0.0"
 	)
 	pkg := &v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "tuning", Version: "1.0.0"}, Image: image}
 
@@ -103,7 +104,12 @@ var _ = Describe("Jobs execution swap", func() {
 					nameLabel:    skyhookName,
 					packageLabel: "tuning-1.0.0",
 					nodeLabel:    nodeName,
+					stageLabel:   string(stage),
 				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1alpha1.GroupVersion.String(), Kind: "NodeWright", Name: skyhookName,
+					UID: nodeWrightUID, Controller: ptr(true),
+				}},
 			},
 			Spec:   batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{NodeName: nodeName}}},
 			Status: batchv1.JobStatus{Conditions: conditions},
@@ -457,6 +463,109 @@ var _ = Describe("Jobs execution swap", func() {
 			Entry("finished", "1.0.0", stageJob(v1alpha1.StageApply, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}), map[string]bool{}),
 			Entry("for a version the spec has moved past", "2.0.0", stageJob(v1alpha1.StageApply), map[string]bool{}),
 		)
+	})
+
+	Describe("listPackageJobs", func() {
+		suspended := func() *batchv1.Job {
+			job := stageJob(v1alpha1.StageApply)
+			job.Spec.Suspend = ptr(true)
+			return job
+		}
+		processed := func(job *batchv1.Job) *batchv1.Job {
+			job.Annotations = map[string]string{annotationStateRecorded: annotationValueTrue}
+			return job
+		}
+		ownedBy := func(uid types.UID, job *batchv1.Job) *batchv1.Job {
+			job.OwnerReferences[0].UID = uid
+			return job
+		}
+		notControlled := func(job *batchv1.Job) *batchv1.Job {
+			job.OwnerReferences[0].Controller = nil
+			return job
+		}
+		complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+		failed := batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}
+		failing := batchv1.JobCondition{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue}
+		apply := func(outcome jobOutcome) packageJobs {
+			return packageJobs{nodeName: {{pkg: "tuning-1.0.0", stage: v1alpha1.StageApply}: outcome}}
+		}
+
+		DescribeTable("records the stage's Job while its outcome bears on the entry",
+			func(job *batchv1.Job, want packageJobs) {
+				r, _ := newReconciler(job)
+				jobs, err := r.listPackageJobs(ctx, wrapper.NewSkyhookWrapper(&v1alpha1.NodeWright{
+					ObjectMeta: metav1.ObjectMeta{Name: skyhookName, UID: nodeWrightUID},
+				}))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(jobs).To(Equal(want))
+			},
+			Entry("running", stageJob(v1alpha1.StageApply), apply(jobInFlight)),
+			Entry("suspended by a pause", suspended(), apply(jobInFlight)),
+			// The Job controller has not written the outcome to the entry yet, so it may still read
+			// erroring from an earlier attempt.
+			Entry("complete, not processed yet", stageJob(v1alpha1.StageApply, complete), apply(jobInFlight)),
+			Entry("failed, not processed yet", stageJob(v1alpha1.StageApply, failed), apply(jobInFlight)),
+			// The success is on the node by now, even if a read of the node from before it is not.
+			Entry("complete and processed", processed(stageJob(v1alpha1.StageApply, complete)), apply(jobSucceeded)),
+			Entry("failed and processed", processed(stageJob(v1alpha1.StageApply, failed)), packageJobs{}),
+			Entry("failing", stageJob(v1alpha1.StageApply, failing), packageJobs{}),
+			Entry("failed with its failure target, not processed yet", stageJob(v1alpha1.StageApply, failing, failed), packageJobs{}),
+			Entry("controlled by an earlier NodeWright of the same name", ownedBy("earlier-uid", stageJob(v1alpha1.StageApply)), packageJobs{}),
+			Entry("owned without being controlled", notControlled(stageJob(v1alpha1.StageApply)), packageJobs{}),
+		)
+	})
+
+	Describe("introspectSkyhook once a pause ends", func() {
+		// statusAfterResume introspects a node the NodeWright had paused after the package's apply
+		// failed an attempt, with the given Jobs in the cluster, and returns the node's status.
+		statusAfterResume := func(jobs ...client.Object) v1alpha1.Status {
+			GinkgoHelper()
+			node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+			seeded, err := wrapper.NewSkyhookNodeOnly(&node, skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(seeded.Upsert(pkg.PackageRef, image, v1alpha1.StateErroring, v1alpha1.StageApply, 1, "")).To(Succeed())
+			seeded.SetStatus(v1alpha1.StatusPaused)
+			scr := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: skyhookName, UID: nodeWrightUID, Generation: 1},
+				Spec:       v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{pkg.Name: *pkg}},
+			}
+			r, _ := newReconciler(append([]client.Object{&node, scr}, jobs...)...)
+			state, err := BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*scr}}, &corev1.NodeList{Items: []corev1.Node{node}}, &v1alpha1.DeploymentPolicyList{})
+			Expect(err).ToNot(HaveOccurred())
+
+			_, err = r.introspectSkyhook(ctx, state, state.skyhooks[0])
+			Expect(err).ToNot(HaveOccurred())
+			_, introspected := state.skyhooks[0].GetNode(nodeName)
+			return introspected.Status()
+		}
+
+		It("sets the node erroring once the Job's failure is recorded", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue})
+			job.Annotations = map[string]string{annotationStateRecorded: annotationValueTrue}
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("sets the node erroring once the failed Job is gone", func() {
+			Expect(statusAfterResume()).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("sets the node waiting while the Job the pause suspended still has retries", func() {
+			job := stageJob(v1alpha1.StageApply)
+			job.Spec.Suspend = ptr(true)
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("sets the node waiting when its read predates the success the Job controller recorded", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue})
+			job.Annotations = map[string]string{annotationStateRecorded: annotationValueTrue}
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("sets the node erroring when only an earlier NodeWright's Job of the same name is running", func() {
+			job := stageJob(v1alpha1.StageApply)
+			job.OwnerReferences[0].UID = "earlier-uid"
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusErroring))
+		})
 	})
 
 	Describe("pod watch", func() {
