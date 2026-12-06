@@ -10,6 +10,8 @@ The package policy narrows that. It is an opt-in block of chart values that the 
 
 The operator does not change, and the chart creates no Roles or bindings for it. It needs no other policy engine.
 
+To see it work, [`examples/package-policy/`](../../examples/package-policy/) is a five-minute scripted demo on a kind cluster: packages limited to one repo, and a package that only a single ServiceAccount may change.
+
 ## Requirements and defaults
 
 - **Off by default.** With `packagePolicy.enabled: false` the chart renders exactly what it renders without this feature, on any Kubernetes version.
@@ -264,7 +266,7 @@ Invalid values fail `helm install` or `helm upgrade` before anything changes in 
 
 ## Security notes
 
-- **A grant is to a name.** Anyone who can create a ServiceAccount named `gpu-operator` in namespace `gpu-operator` inherits every allow rule that names it, whether through `subjects` or an RBAC binding, and so does anyone who can act as an existing one: create a Pod that runs as it and use the Pod's token, or request a token for it. Restrict ServiceAccount creation, Pod creation and `serviceaccounts/token` in granted namespaces as tightly as NodeWright itself.
+- **A grant is to a name.** Anyone who can create a ServiceAccount named `gpu-operator` in namespace `gpu-operator` inherits every allow rule that names it, whether through `subjects` or an RBAC binding, and so does anyone who can act as an existing one: impersonate it, create a Pod that runs as it and use the Pod's token, or request a token for it. Restrict ServiceAccount creation, Pod creation, impersonation and `serviceaccounts/token` in granted namespaces as tightly as NodeWright itself.
 - **`anyone` means anyone who can write NodeWright CRs.** RBAC on the CRD remains the outer gate.
 - **Who can change the policy** is whoever can upgrade the Helm release or edit the ValidatingAdmissionPolicy and its binding, which needs cluster-level RBAC. Manage the release through GitOps. For `rbac: true` rules, whoever can create bindings for the `use` verb can grant them, and holders of wildcard roles already have them; audit both before marking a rule `rbac: true`.
 - **The policy governs package changes, not where a CR targets.** Changing `nodeSelectors` or the interruption budget counts as an Update of every package in the CR, but a requester granted an allow rule may still point their own packages at any node the CR's selector can reach.
