@@ -5,6 +5,31 @@ For the full commit-level log see CHANGELOG.md.
 
 ## Unreleased
 
+### Behavior Changes
+
+- **Timed-out nodes release their batch slots while failures can still stop the rollout.** This needs a compartment with a `failureThreshold`.
+  Its progress must also stay below `safetyLimit` when the operator scores the batch in flight.
+  There, a failed node no longer holds its interruption-budget slot until someone deletes or resets it.
+  Otherwise the node holds its slot, as before, so the rollout stalls once one budget of nodes has failed.
+  This covers every NodeWright without a DeploymentPolicy, and any compartment past its `safetyLimit`.
+  Set `safetyLimit: 100` to release slots for the whole rollout.
+  Release requires an `erroring` package entry and a matching Job that is terminally `Failed`, or at `FailureTarget` for more than five minutes on an unreachable node.
+  The operator waits for any other package Jobs for that NodeWright on the node to finish before releasing the slot.
+  It also waits while a drain is in progress there, or while another package still owes the node an interrupt.
+  A node that cannot run that interrupt, for example one left unreachable by another package's reboot, keeps its slot until someone deletes or resets it.
+
+  Released nodes lose their lifecycle-taint exemption.
+  A node whose timed-out Job stands now reads `erroring`, and counts as failed, even when taints block it.
+  Under the ignore label it still reads `blocked` and is not counted.
+  To stop at the first failed batch, set the DeploymentPolicy's `failureThreshold: 1` and `safetyLimit: 100`.
+
+  A reset, package edit, or failure TTL (`JOB_TTL_FAILED`) can make the node eligible again, behind waiting nodes.
+  If the compartment has stopped on `failureThreshold`, the node also waits for a batch state reset.
+  When every other node is already complete or failed, the retry runs on its own at the strategy's initial batch size.
+  Raise `JOB_TTL_FAILED` to keep a timed-out node out until someone resets or reruns it.
+  Re-admission assigns a new `SKYHOOK_NODE_ORDER`.
+  See [Batch Stickiness](../docs/user-guide/deployment-policy.md#batch-stickiness) for the release and recovery rules.
+
 ## operator/v0.22.0 - 2026-11-25
 
 ### Upgrade Notes

@@ -62,6 +62,11 @@ type SkyhookNode interface {
 	HasInterrupt(_package v1alpha1.Package) bool
 	// OwesOwnInterrupt reports whether the package's own interrupt has not yet run on this node.
 	OwesOwnInterrupt(_package *v1alpha1.Package) bool
+	// MarkStageTimedOut records for this pass that a package stage on the node has timed out:
+	// its Job has given up and still matches the current spec.
+	MarkStageTimedOut()
+	// StageTimedOut reports whether MarkStageTimedOut was called on this pass's wrapper.
+	StageTimedOut() bool
 	// UpdateCondition refreshes Skyhook-related node conditions (NotReady and Erroring) from current package state.
 	UpdateCondition()
 	// HasSkyhookAnnotations reports whether the node has any Skyhook operator annotations.
@@ -202,6 +207,9 @@ type skyhookNode struct {
 	nodeState   v1alpha1.NodeState
 	graph       graph.DependencyGraph[*v1alpha1.Package]
 	updated     bool
+	// stageTimedOut is derived from the node's Jobs on every pass and never persisted: the Job
+	// itself is the durable marker, and the wrapper is rebuilt from the cluster each reconcile.
+	stageTimedOut bool
 }
 
 func (node *skyhookNode) drainStartAnnotationKey() string {
@@ -522,6 +530,14 @@ func (node *skyhookNode) Changed() bool {
 // OwesOwnInterrupt reports whether the package's own interrupt has not yet run on this node.
 func (node *skyhookNode) OwesOwnInterrupt(_package *v1alpha1.Package) bool {
 	return node.nodeState.OwesOwnInterrupt(*_package)
+}
+
+func (node *skyhookNode) MarkStageTimedOut() {
+	node.stageTimedOut = true
+}
+
+func (node *skyhookNode) StageTimedOut() bool {
+	return node.stageTimedOut
 }
 
 // HasInterrupt reports whether the package has an interrupt (e.g. wait-for-input) that blocks progression.
