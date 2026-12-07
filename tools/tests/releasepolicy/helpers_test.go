@@ -59,6 +59,7 @@ const (
 	agentCIPath         = ".github/workflows/agent-ci.yaml"
 	cliReleasePath      = ".github/workflows/cli-release.yaml"
 	releasePath         = ".github/workflows/release.yml"
+	chartNGCPath        = ".github/workflows/chart-ngc-release.yml"
 	vexReattestPath     = ".github/workflows/vex-reattest.yaml"
 	openVEXPath         = ".openvex.json"
 )
@@ -127,6 +128,7 @@ type Job struct {
 	Name            string     `yaml:"name"`
 	If              string     `yaml:"if"`
 	ContinueOnError string     `yaml:"continue-on-error"`
+	Environment     string     `yaml:"environment"`
 	Needs           stringList `yaml:"needs"`
 	Outputs         stringMap  `yaml:"outputs"`
 	Env             stringMap  `yaml:"env"`
