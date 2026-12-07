@@ -1893,6 +1893,14 @@ func (r *SkyhookReconciler) RunSkyhookPackages(ctx context.Context, clusterState
 	if err != nil {
 		return nil, err
 	}
+	held := make([]string, 0)
+	for _, node := range skyhook.GetNodes() {
+		if node.StageTimedOut() {
+			held = append(held, node.GetNode().Name)
+		}
+	}
+	nodePicker.Hold(skyhook.GetSkyhook().Name, held)
+	nodePicker.Park(skyhook.GetSkyhook().Name, releasableTimedOut(skyhook, clusterState.releasable[skyhook.GetSkyhook().Name]))
 	selectedNode := nodePicker.SelectNodes(skyhook, clusterState.skyhooks, launched)
 
 	for _, node := range selectedNode {
@@ -3925,15 +3933,21 @@ func FilterEnv(envs []corev1.EnvVar, exclude ...string) []corev1.EnvVar {
 
 // ValidateRunningPackages reconciles a Skyhook's package executor Jobs against spec and node
 // state: it sweeps Jobs whose node is gone, deletes processed finished Jobs once their stage
-// should re-run (leaving a timed-out Job and any unprocessed finished Job in place), and
-// invalidates unfinished Jobs whose spec or stage no longer matches. Jobs only, deliberately:
+// should re-run (leaving a timed-out Job and any unprocessed finished Job in place), marks the
+// nodes whose stage has timed out, records in clusterState.releasable the ones that may give up
+// their batch slot, and invalidates unfinished Jobs whose spec or stage no longer matches. Jobs only, deliberately:
 // this change ships with the nodewright rename, so legacyMigrationHold stops a NodeWright
 // reconcile while any pre-rename Skyhook is still rolling out, and the two execution models never
 // run side by side. See the design doc's Upgrade section.
-func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook SkyhookNodes, cleanupPending []string) (bool, error) {
+func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes) (bool, error) {
 
 	update := false
 	errs := make([]error, 0)
+	skyhookName := skyhook.GetSkyhook().Name
+	cleanupPending := clusterState.rebootCleanupPending[skyhookName]
+	if clusterState.releasable == nil {
+		clusterState.releasable = make(map[string][]string)
+	}
 
 	jobs, err := r.dal.GetJobs(ctx,
 		client.InNamespace(r.opts.Namespace),
@@ -3949,6 +3963,15 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 	for _, node := range skyhook.GetNodes() {
 		nodesByName[node.GetNode().Name] = node
 	}
+
+	// A node is released only once nothing is running on it. One package's stage can time out
+	// while another package's Job on the same node still runs or retries, and releasing the slot
+	// then would admit the next node beside work still in flight, over the budget.
+	timedOut := make([]string, 0)
+	timedOutPackages := make(map[string][]string)
+	busy := make(map[string]bool)
+	stageTimedOut := make(map[string]bool)
+	otherWorkRunning := make(map[string]bool)
 
 	if jobs != nil {
 		for i := range jobs.Items {
@@ -3985,6 +4008,24 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 				continue
 			}
 
+			// A stale FailureTarget releases the slot only on an unreachable node. On a reachable
+			// one the pod is still terminating, for example through a long gracefulShutdown, so the
+			// node stays busy until the Job reaches Failed.
+			timedOutStage := r.stageTimedOut(job, pkg, nodeState, skyhook)
+			if timedOutStage {
+				stageTimedOut[node.GetNode().Name] = true
+			} else if !jobFinished(job) {
+				otherWorkRunning[node.GetNode().Name] = true
+			}
+			if timedOutStage && (jobFailedTerminally(job) || nodeUnreachable(node.GetNode())) {
+				if !slices.Contains(timedOut, node.GetNode().Name) {
+					timedOut = append(timedOut, node.GetNode().Name)
+				}
+				timedOutPackages[node.GetNode().Name] = append(timedOutPackages[node.GetNode().Name], pkg.GetUniqueName())
+			} else if !jobFinished(job) {
+				busy[node.GetNode().Name] = true
+			}
+
 			if jobFinished(job) {
 				if r.shouldDeleteFinishedJob(job, pkg, nodeState, skyhook) {
 					if err := deleteJobForeground(ctx, r.Client, job, "finished job no longer recorded as done in node state"); err != nil {
@@ -4012,7 +4053,60 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 		}
 	}
 
+	markTimedOutStages(nodesByName, stageTimedOut, otherWorkRunning)
+
+	for _, name := range timedOut {
+		if busy[name] || owesAnotherInterrupt(nodesByName[name], timedOutPackages[name]) || drainInProgress(nodesByName[name]) {
+			continue
+		}
+		if !slices.Contains(clusterState.releasable[skyhookName], name) {
+			clusterState.releasable[skyhookName] = append(clusterState.releasable[skyhookName], name)
+		}
+	}
+
 	return update, utilerrors.NewAggregate(errs)
+}
+
+// markTimedOutStages marks each node with a timed-out stage, which keeps it out of new batches and
+// in the failure count. A node where another package's Job still runs stays unmarked until that Job
+// ends. The mark makes IntrospectNode set Erroring on every pass, over the InProgress a dispatch
+// writes, so the node's batch could be scored while that work runs. Unmarked, the node keeps the
+// status its Job verdicts and dispatches write.
+func markTimedOutStages(nodes map[string]wrapper.SkyhookNode, timedOut, otherWorkRunning map[string]bool) {
+	for name := range timedOut {
+		if !otherWorkRunning[name] {
+			nodes[name].MarkStageTimedOut()
+		}
+	}
+}
+
+func drainInProgress(node wrapper.SkyhookNode) bool {
+	started, err := node.DrainStartedAt()
+	return err != nil || started != nil
+}
+
+// owesAnotherInterrupt reports whether a package other than the timed-out ones still owes the node
+// an interrupt: its own, pending since apply or upgrade, or one its config changes call for, due
+// once its config completes. An interrupt stage whose Job is gone still owes it. The node is
+// already drained there, and only a pass that selects the node recreates the Job, so releasing the
+// slot would leave a drained node outside the budget while the next node is disrupted.
+func owesAnotherInterrupt(node wrapper.SkyhookNode, timedOut []string) bool {
+	for _, pkg := range node.GetSkyhook().Spec.Packages {
+		if slices.Contains(timedOut, pkg.GetUniqueName()) {
+			continue
+		}
+		status, found := node.PackageStatus(pkg.GetUniqueName())
+		if !found || status.State == v1alpha1.StateErroring || status.IsSkipped() {
+			continue
+		}
+		if status.InterruptPending {
+			return true
+		}
+		if next := node.NextStage(&pkg); next != nil && *next == v1alpha1.StageInterrupt {
+			return true
+		}
+	}
+	return false
 }
 
 // shouldDeleteFinishedJob is the rerun predicate: a state-recorded finished Job is deleted once
@@ -4037,8 +4131,7 @@ func (r *SkyhookReconciler) shouldDeleteFinishedJob(job *batchv1.Job, pkg *Packa
 	// fix exactly what broke it would do nothing, which is the opposite of what an edit means.
 	// Deleting puts the stage where any other erroring package is: entry at (stage, erroring), no
 	// executor, so the next pass builds a fresh Job from the new spec.
-	if jobFailedTerminally(job) && found && status.Stage == pkg.Stage && status.State == v1alpha1.StateErroring &&
-		r.jobSpecMatchesPackage(job, pkg, skyhook) {
+	if r.stageTimedOut(job, pkg, nodeState, skyhook) {
 		return false
 	}
 
@@ -4053,6 +4146,21 @@ func (r *SkyhookReconciler) shouldDeleteFinishedJob(job *batchv1.Job, pkg *Packa
 	// not-complete, means the stage should re-run — so the finished Job is cleared.
 	recordedDone := found && (status.Stage != pkg.Stage || status.State == v1alpha1.StateComplete)
 	return !recordedDone
+}
+
+// stageTimedOut reports whether the Job marks its stage as timed out on the node: the Job has
+// given up, the entry sits at (stage, erroring), and the Job still reflects the current spec. A
+// Job gives up by going terminally Failed, or by sitting at FailureTarget past the grace window.
+// This is the pair the rerun predicate keeps in place. The batch-slot sweep also requires a
+// stale FailureTarget to be on an unreachable node, where its pod can never terminate and Failed
+// never arrives.
+func (r *SkyhookReconciler) stageTimedOut(job *batchv1.Job, pkg *PackageSkyhook, nodeState v1alpha1.NodeState, skyhook SkyhookNodes) bool {
+	if !jobFailedTerminally(job) && !failureTargetStale(job) {
+		return false
+	}
+	status, found := nodeState[pkg.GetUniqueName()]
+	return found && status.Stage == pkg.Stage && status.State == v1alpha1.StateErroring &&
+		r.jobSpecMatchesPackage(job, pkg, skyhook)
 }
 
 // jobSpecMatchesPackage reports whether a Job still corresponds to a package in the current spec,
@@ -4886,7 +4994,7 @@ func partitionNodesIntoCompartments(clusterState *clusterState) error {
 // processSkyhooksPerNode. The caller uses pendingSync only to shorten the otherwise
 // MaxInterval idle requeue so the deferred write is retried promptly (issue #245).
 func (r *SkyhookReconciler) validateAndUpsertSkyhookData(ctx context.Context, skyhook SkyhookNodes, clusterState *clusterState) (bool, bool, ctrl.Result, error) {
-	if yes, result, err := shouldReturn(r.ValidateRunningPackages(ctx, skyhook, clusterState.rebootCleanupPending[skyhook.GetSkyhook().Name])); yes {
+	if yes, result, err := shouldReturn(r.ValidateRunningPackages(ctx, clusterState, skyhook)); yes {
 		return yes, false, result, err
 	}
 

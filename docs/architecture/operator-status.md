@@ -32,7 +32,7 @@ This document provides concise definitions for the status, state, stage, and con
 | `disabled`    | Execution is disabled but will continue for other NodeWrights |
 | `paused`      | Execution is paused for this and all other NodeWrights supposed to be executed after this one |
 | `in_progress` | Currently executing operations |
-| `erroring`    | A stage failed, because its Job ran out of retries or timed out, or a drain timed out. An attempt that fails and is still being retried shows only on the package's State (below), so a package whose retry succeeds never marks the node `erroring`. A failing interrupt's node reads `in_progress` until the interrupt fails again with its container's restart count at `JOB_BACKOFF_LIMIT`, or, for a reboot, whose restarts are never counted, until its Job's deadline; see [A failing interrupt](../user-guide/custom-resource.md#a-failing-interrupt) |
+| `erroring`    | A stage failed, because its Job ran out of retries or timed out, or a drain timed out. An attempt that fails and is still being retried shows only on the package's State (below), so a package whose retry succeeds never marks the node `erroring`. A failing interrupt's node reads `in_progress` until the interrupt fails again with its container's restart count at `JOB_BACKOFF_LIMIT`, or, for a reboot, whose restarts are never counted, until its Job's deadline; see [A failing interrupt](../user-guide/custom-resource.md#a-failing-interrupt). A node whose timed-out Job still stands reads `erroring` even when taints block it, so it counts as failed. The ignore label still makes it `blocked`. See [Batch Stickiness](../user-guide/deployment-policy.md#batch-stickiness) |
 | `unknown`     | Status cannot be determined or is uninitialized |
 
 ## Node-level signals
@@ -246,7 +246,7 @@ The NodeWright resource's `.status` object includes fields that track batch roll
 
 | Field | Definition |
 |-------|------------|
-| `NodePriority` | Tracks which nodes are in the current active batch. A node stays in `NodePriority` from the time it is selected for a batch until it completes all packages. Ignored nodes and nodes with untolerated taints keep their entries for resumption but are excluded from selection. Eligible batch members finish before new nodes are selected. |
+| `NodePriority` | Records batch membership. Nodes leave when all packages complete, or when a stage times out while its compartment can still stop on failure and no other package Job for that NodeWright is running or retrying. Nodes excluded by ignore labels or untolerated taints retain their entries for resumption but do not hold slots. See [batch stickiness](../user-guide/deployment-policy.md#batch-stickiness). |
 | `NodeOrderOffset` | Cumulative count of nodes removed from `NodePriority`. Combined with a node's position in the sorted `NodePriority` map, this produces the monotonic `SKYHOOK_NODE_ORDER` value injected into package pods. |
 
 Both fields are persisted in the CRD and survive controller restarts. They are cleared by `kubectl nodewright reset`; `kubectl nodewright deployment-policy reset` keeps them.

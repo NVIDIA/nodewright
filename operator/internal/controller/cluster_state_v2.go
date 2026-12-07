@@ -79,8 +79,12 @@ func (t *ObjectTracker) Tracked(obj client.Object) bool {
 
 type clusterState struct {
 	rebootCleanupPending map[string][]string
-	tracker              ObjectTracker
-	skyhooks             []SkyhookNodes
+	// releasable names, per NodeWright, the timed-out nodes that may give up their batch slot: the
+	// Job is terminally Failed, or stale at FailureTarget on an unreachable node, and nothing else
+	// for that NodeWright is running, draining or owed on the node.
+	releasable map[string][]string
+	tracker    ObjectTracker
+	skyhooks   []SkyhookNodes
 }
 
 func BuildState(skyhooks *v1alpha1.NodeWrightList, nodes *corev1.NodeList, deploymentPolicies *v1alpha1.DeploymentPolicyList) (*clusterState, error) {
@@ -1068,6 +1072,8 @@ type NodePicker struct {
 	priorityNodes              map[string]time.Time
 	runtimeRequiredTolerations []corev1.Toleration
 	excluded                   []string
+	parked                     map[string][]string
+	held                       map[string][]string
 }
 
 func NewNodePicker(logger logr.Logger, runtimeRequiredTolerations []corev1.Toleration) *NodePicker {
@@ -1075,6 +1081,8 @@ func NewNodePicker(logger logr.Logger, runtimeRequiredTolerations []corev1.Toler
 		logger:                     logger,
 		priorityNodes:              make(map[string]time.Time),
 		runtimeRequiredTolerations: runtimeRequiredTolerations,
+		parked:                     make(map[string][]string),
+		held:                       make(map[string][]string),
 	}
 }
 
@@ -1085,10 +1093,61 @@ func (np *NodePicker) Exclude(nodeNames []string) {
 	np.excluded = append(np.excluded, nodeNames...)
 }
 
+// Park releases the named nodes' batch slots under the named NodeWright and keeps them out of the
+// next batch. A parked node's stage has timed out: its Job has given up and stands as the marker
+// that stops the stage re-running until a reset, an edit or the failure TTL clears it. Releasing
+// the slot lets the compartment form the next batch instead of running short by one node per
+// timeout; refusing re-admission keeps the node from being picked and released again every pass
+// while the marker stands. The node keeps its erroring state and re-enters selection like any
+// other node once the marker is gone.
+func (np *NodePicker) Park(skyhookName string, nodeNames []string) {
+	np.parked[skyhookName] = append(np.parked[skyhookName], nodeNames...)
+}
+
+// Hold keeps the named nodes out of new batches under the named NodeWright while their timed-out
+// Job stands. Unlike Park it leaves a node already in the batch its slot. Every timed-out node is
+// held, whether or not its slot is released, so a node is never re-admitted to run a stage its
+// standing Job would only mark failed again.
+func (np *NodePicker) Hold(skyhookName string, nodeNames []string) {
+	np.held[skyhookName] = append(np.held[skyhookName], nodeNames...)
+}
+
+// releasableTimedOut keeps the timed-out nodes whose compartment can still stop on failure: it has a
+// failureThreshold, and its progress, counting the batch in flight as processed, stays below
+// safetyLimit. Otherwise nothing stops the rollout, so a released slot would let a stage that fails
+// everywhere, such as a reboot that bricks nodes, reach every remaining node one budget at a time.
+// Holding the slot there caps the damage at one budget, which is the behaviour these compartments
+// had before.
+func releasableTimedOut(skyhook SkyhookNodes, nodeNames []string) []string {
+	releasable := make([]string, 0, len(nodeNames))
+	for _, name := range nodeNames {
+		for _, compartment := range skyhook.GetCompartments() {
+			if compartment.GetNode(name) != nil {
+				if compartment.CanStopOnFailure() {
+					releasable = append(releasable, name)
+				}
+				break
+			}
+		}
+	}
+	return releasable
+}
+
+func (np *NodePicker) isParked(skyhook SkyhookNodes, node wrapper.SkyhookNode) bool {
+	return slices.Contains(np.parked[skyhook.GetSkyhook().Name], node.GetNode().Name)
+}
+
+func (np *NodePicker) isHeld(skyhook SkyhookNodes, node wrapper.SkyhookNode) bool {
+	return slices.Contains(np.held[skyhook.GetSkyhook().Name], node.GetNode().Name)
+}
+
 // primeAndPruneNodes add current priority from skyhook status, and check time removing old ones
 func (s *NodePicker) primeAndPruneNodes(skyhook SkyhookNodes) {
 
 	pruneCompletedNodePriorities(skyhook)
+	for _, name := range s.parked[skyhook.GetSkyhook().Name] {
+		skyhook.GetSkyhook().RemoveNodePriority(name)
+	}
 	for n, t := range skyhook.GetSkyhook().Status.NodePriority {
 		s.priorityNodes[n] = t.Time
 	}
@@ -1201,7 +1260,8 @@ func (np *NodePicker) selectNodesWithCompartments(s SkyhookNodes, allSkyhooks []
 		for _, node := range compartment.GetNodes() {
 			if !nodeToleratesTaints(np.logger, tolerations, node) {
 				nodesWithTaintTolerationIssue = append(nodesWithTaintTolerationIssue, node.GetNode().Name)
-				if !node.IsComplete() {
+				// A timed-out stage keeps reading Erroring under taints, as IntrospectNode sets it.
+				if !node.IsComplete() && !node.StageTimedOut() {
 					node.SetStatus(v1alpha1.StatusBlocked)
 				}
 			}
@@ -1232,7 +1292,7 @@ func (np *NodePicker) selectNodesWithCompartments(s SkyhookNodes, allSkyhooks []
 	excluded := func(node wrapper.SkyhookNode) bool { return slices.Contains(np.excluded, node.GetNode().Name) }
 	for _, compartment := range compartments {
 		admit := func(node wrapper.SkyhookNode) bool {
-			return eligible(node) && (!excluded(node) || wrapper.InCurrentBatch(node))
+			return eligible(node) && !np.isParked(s, node) && ((!excluded(node) && !np.isHeld(s, node)) || wrapper.InCurrentBatch(node))
 		}
 		for _, node := range compartment.GetNodesForNextBatch(admit) {
 			if excluded(node) {
@@ -1471,10 +1531,26 @@ func IntrospectNode(node wrapper.SkyhookNode, skyhook SkyhookNodes, allSkyhooks 
 		return node.Changed()
 	}
 
-	// Ignore and untolerated taints override sequencing waits so a settled blocked node does
-	// not flip to Waiting and back to Blocked on every selection pass.
-	if !node.IsComplete() && (CheckNodeIgnoreLabel(node) ||
-		!nodeToleratesTaints(logger, packageTolerations(skyhook.GetSkyhook(), runtimeRequiredTolerations), node)) {
+	// The ignore label is an operator's quarantine: the node reads Blocked, and so stays out of
+	// failure accounting, even when its stage has failed.
+	if !node.IsComplete() && CheckNodeIgnoreLabel(node) {
+		node.SetStatus(v1alpha1.StatusBlocked)
+		return node.Changed()
+	}
+
+	// A timed-out stage reads Erroring ahead of taints and sequencing waits. Its batch slot can be
+	// released, and the node then loses its lifecycle-taint exemption: reading Blocked would hide
+	// the failure from failureThreshold and safetyLimit. Keying on the timed-out Job, and not on an
+	// erroring package entry, keeps a Job that is still retrying, or an entry left from an older
+	// version, out of the failure count.
+	if !node.IsComplete() && node.StageTimedOut() {
+		node.SetStatus(v1alpha1.StatusErroring)
+		return node.Changed()
+	}
+
+	// Untolerated taints override sequencing waits so a settled blocked node does not flip to
+	// Waiting and back to Blocked on every selection pass.
+	if !node.IsComplete() && !nodeToleratesTaints(logger, packageTolerations(skyhook.GetSkyhook(), runtimeRequiredTolerations), node) {
 		node.SetStatus(v1alpha1.StatusBlocked)
 		return node.Changed()
 	}
