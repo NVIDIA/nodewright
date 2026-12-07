@@ -15,8 +15,8 @@
 > that pre-creates a `NodeWright`/`DeploymentPolicy` for each legacy object, new-group admission webhooks,
 > legacy deprecation warnings, the primary reconciler reconciling `NodeWright`, the on-node
 > annotation/label/condition **copy** to the `nodewright.nvidia.com/*` prefix on upgrade (so packages are
-> **not** re-run), the deferred rollback-safe cleanup of the legacy-labeled package pods and per-node
-> ConfigMaps (gated by `LEGACY_CLEANUP_DELAY`), the runtime migration hold that waits while any legacy
+> **not** re-run), the deferred rollback-safe cleanup of the legacy-labeled package pods and ConfigMap
+> labels (gated by `LEGACY_CLEANUP_DELAY`), the runtime migration hold that waits while any legacy
 > `Skyhook` is non-complete, the renamed CLI plugin (binary `kubectl-nodewright`), and the Helm chart shipping both groups'
 > CRDs and RBAC. **Not yet available** (planned for v0.23.0, do not rely on it today): the
 > chart's pre-upgrade safety hook that refuses to drop the legacy CRD while legacy objects remain. Sections
@@ -77,6 +77,13 @@ per-node ConfigMaps, so the migrated `NodeWright` picks up live lifecycle positi
 package stages. It does this **additively**: the legacy `skyhook.nvidia.com/*` copies, the pre-rename
 package pods, and the legacy ConfigMap labels are **kept** so a rollback stays possible, and are pruned
 later, not on upgrade (see [Rollback window](#rollback-window-legacy_cleanup_delay)).
+
+The per-node ConfigMaps themselves are the exception. With node metadata off, the default (see
+[Side-loading](../architecture/lifecycle.md#side-loading-what-a-script-can-actually-see)), the operator
+deletes each adopted one a reconcile or two after the upgrade, whatever `LEGACY_CLEANUP_DELAY` is. Set
+`NODE_METADATA_CONFIGMAPS=true` (chart: `controllerManager.manager.env.nodeMetadataConfigMaps`) to keep
+them. A rollback still works without them: the pre-rename operator writes each one again before it starts
+a pod that mounts it.
 
 Checking migration status: a `Skyhook` is migrated when a `NodeWright` of the same name with the
 `nodewright.nvidia.com/mirrored-from` stamp exists:
@@ -292,7 +299,9 @@ stays recoverable even after migration completes.
 
 The legacy copies (and the old package pods, and the legacy ConfigMap labels) are pruned only once
 `LEGACY_CLEANUP_DELAY` has elapsed since the Skyhook was adopted, tracked by a
-`nodewright.nvidia.com/legacy-migrated-at` timestamp on the `NodeWright`. The delay defaults to **24h**
+`nodewright.nvidia.com/legacy-migrated-at` timestamp on the `NodeWright`. With node metadata off, the
+per-node ConfigMaps are not kept for this window; see
+[What the operator does automatically](#what-the-operator-does-automatically). The delay defaults to **24h**
 (`controllerManager.manager.env.legacyCleanupDelay` in the chart). Set it to `0` to prune immediately (no
 rollback window), or longer to keep the door open longer. Pruning is the **point of no return**: after it
 runs, rolling back to the pre-rename operator would re-apply every package from scratch.
