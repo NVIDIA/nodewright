@@ -47,6 +47,8 @@ var _ = Describe("JobReconciler hand-off with the heavy pass", Ordered, Continue
 		// Never created. The heavy pass sweeps only Jobs labelled with its own CRs' names, so it
 		// leaves this one's Job alone and the spec plays the pass by hand.
 		snapshotName = "job-handoff-snapshot"
+		// Never created either; the spec plays the heavy pass's in_progress save by hand.
+		restartsName = "job-handoff-restarts"
 
 		timeout = 30 * time.Second
 	)
@@ -59,7 +61,7 @@ var _ = Describe("JobReconciler hand-off with the heavy pass", Ordered, Continue
 		// One manager for both specs: controller-runtime keeps controller names in a
 		// process-global set and JobReconciler always registers "job", so a second manager in
 		// this process would fail SetupWithManager.
-		owned, err := labels.NewRequirement(nameLabel, selection.In, []string{passName, snapshotName})
+		owned, err := labels.NewRequirement(nameLabel, selection.In, []string{passName, snapshotName, restartsName})
 		Expect(err).ToNot(HaveOccurred())
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 			Scheme:  scheme.Scheme,
@@ -296,5 +298,57 @@ var _ = Describe("JobReconciler hand-off with the heavy pass", Ordered, Continue
 		b := packageStatus(Default, nodeName, snapshotName, pkgB.PackageRef)
 		Expect(b.Stage).To(Equal(v1alpha1.StageConfig), "the pass's own change must land")
 		Expect(b.State).To(Equal(v1alpha1.StateInProgress), "the pass's own change must land")
+	})
+
+	// ApplyPackage creates the Job before the pass saves its in_progress entry, so a fast first
+	// failure reaches JobReconcile while there is no entry to record it on. No later Job event is
+	// due until the replacement pod starts, so the entry opening has to be what records it.
+	It("records a failure that landed before the heavy pass saved the stage in_progress", func() {
+		const nodeName = "job-handoff-restarts-node"
+		pkg := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "pkg", Version: "1.0.0"}, Image: "ghcr.io/org/pkg"}
+		nw := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: restartsName},
+			Spec:       v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{pkg.Name: pkg}},
+		}
+
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+		Expect(k8sClient.Create(ctx, node)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, node))).To(Succeed()) })
+
+		job := createJobFromPackage(opts, &pkg, wrapper.NewSkyhookWrapper(nw), nodeName, v1alpha1.StageApply)
+		Expect(setJobPackage(job, nw, pkg.Image, v1alpha1.StageApply, &pkg)).To(Succeed())
+		Expect(k8sClient.Create(ctx, job)).To(Succeed())
+		DeferCleanup(removeJobs, restartsName)
+
+		now := metav1.Now()
+		patch := client.MergeFrom(job.DeepCopy())
+		job.Status.StartTime = &now
+		job.Status.Active = 1
+		job.Status.Failed = 1
+		Expect(k8sClient.Status().Patch(ctx, job, patch)).To(Succeed())
+
+		// Long enough for the Job events to have been reconciled; the Job path must not create the
+		// entry itself.
+		Consistently(func(g Gomega) {
+			var got corev1.Node
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(node), &got)).To(Succeed())
+			g.Expect(got.Annotations).ToNot(HaveKey(nodeStateAnnotationKey(restartsName)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		// The heavy pass's save of the entry ApplyPackage wrote.
+		Eventually(func(g Gomega) {
+			var got corev1.Node
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(node), &got)).To(Succeed())
+			sn, err := wrapper.NewSkyhookNodeOnly(&got, restartsName)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(sn.Upsert(pkg.PackageRef, pkg.Image, v1alpha1.StateInProgress, v1alpha1.StageApply, 0, "")).To(Succeed())
+			g.Expect(k8sClient.Update(ctx, &got)).To(Succeed())
+		}).WithTimeout(timeout).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			status := packageStatus(g, nodeName, restartsName, pkg.PackageRef)
+			g.Expect(status.State).To(Equal(v1alpha1.StateInProgress))
+			g.Expect(status.Restarts).To(BeEquivalentTo(1))
+		}).WithTimeout(timeout).Should(Succeed())
 	})
 })
