@@ -59,24 +59,3 @@ status:
   completeNodes: 0/1
   packageList: "dexter:1.2.3,failure:1.2.3"
   nodesInProgress: 1
-# ---
-# kind: ConfigMap
-# apiVersion: v1
-# metadata:
-#   namespace: nodewright
-#   labels:
-#     nodewright.nvidia.com/skyhook-node-meta: failure-skyhook
-#   ownerReferences:
-#   - apiVersion: nodewright.nvidia.com/v1alpha1
-#     blockOwnerDeletion: true
-#     controller: true
-#     kind: NodeWright
-#     name: failure-skyhook
-# data:
-#   (length(@)): 2
-#   labels.json:
-#     (contains(@, 'nodewright.nvidia.com/test-node')): true
-#     (contains(@, 'nodewright.nvidia.com/status_failure-skyhook')): true
-#   annotations.json:
-#     (contains(@, 'nodewright.nvidia.com/status_failure-skyhook')): true
-#     (contains(@, 'nodewright.nvidia.com/nodeState_failure-skyhook')): true
