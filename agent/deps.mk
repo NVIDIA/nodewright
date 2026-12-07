@@ -21,7 +21,7 @@
 # renovate: datasource=github-releases depName=golangci/golangci-lint
 GOLANGCI_LINT_VERSION ?= v2.15.0
 # renovate: datasource=go depName=github.com/onsi/ginkgo/v2
-GINKGO_VERSION ?= v2.34.0
+GINKGO_VERSION ?= v2.35.0
 # renovate: datasource=go depName=github.com/vektra/mockery/v3
 MOCKERY_VERSION ?= v3.9.2
 # Mockery interprets MOCKERY_VERSION as its boolean version configuration.
