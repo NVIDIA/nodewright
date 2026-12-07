@@ -3793,7 +3793,10 @@ func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1
 func (r *SkyhookReconciler) packageEntryStale(ctx context.Context, skyhookNode wrapper.SkyhookNode, _package *v1alpha1.Package) (bool, error) {
 	node := &corev1.Node{}
 	if err := uncachedReader(r.uncached, r.Client).Get(ctx, types.NamespacedName{Name: skyhookNode.GetNode().Name}, node); err != nil {
-		return false, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("error getting live node %s: %w", skyhookNode.GetNode().Name, err)
 	}
 	live, err := wrapper.NewSkyhookNodeOnly(node, skyhookNode.GetSkyhook().Name)
 	if err != nil {
