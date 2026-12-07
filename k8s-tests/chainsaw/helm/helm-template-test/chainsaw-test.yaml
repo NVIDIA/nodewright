@@ -801,6 +801,29 @@ spec:
         check:
           "(contains($stdout, 'hostNetwork: true'))": true
 
+  - name: node-metadata-configmaps-off-by-default
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            -s templates/deployment.yaml \
+            | grep -A1 'name: NODE_METADATA_CONFIGMAPS' | grep -q 'value: "false"'
+
+  - name: node-metadata-configmaps-enabled
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            --set 'controllerManager.manager.env.nodeMetadataConfigMaps=true' \
+            -s templates/deployment.yaml \
+            | grep -A1 'name: NODE_METADATA_CONFIGMAPS' | grep -q 'value: "true"'
+
   - name: controller-manager-has-hostname-anti-affinity
     try:
     - script:

@@ -673,6 +673,19 @@ BACKGROUND?=true
 ## agentless image, and a shared variable would hand them the real agent whenever AGENT_IMAGE is
 ## set for `make test`, while a global agentless AGENT_IMAGE would satisfy the guard.
 RUN_AGENT_IMAGE?=$(IMG_REPO)/agentless:6.2.0
+# MAKELEVEL is 0 only for the make the user typed. A sub-make such as
+# helm-tests' "$(MAKE) run" has goal run, so without this every `make test`
+# would warn. origin is file for the ?= default above, and command line or
+# environment when the user set RUN_AGENT_IMAGE (operator-agent-tests does).
+ifeq ($(MAKELEVEL),0)
+ifneq ($(filter run,$(MAKECMDGOALS)),)
+ifneq ($(AGENT_IMAGE),)
+ifeq ($(origin RUN_AGENT_IMAGE),file)
+$(warning AGENT_IMAGE is set but make run ignores it and injects $(RUN_AGENT_IMAGE). To run a real agent use: make run RUN_AGENT_IMAGE="$$(make -s print-chart-agent-image)")
+endif
+endif
+endif
+endif
 LOG_LEVEL?=info
 ifndef CI
 run: manifests generate reporting install kill ## Run a controller from your host.

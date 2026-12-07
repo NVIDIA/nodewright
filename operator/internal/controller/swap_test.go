@@ -1439,6 +1439,43 @@ var _ = Describe("Jobs execution swap", func() {
 			old.Image = "ghcr.io/nvidia/skyhook-packages/tuning-broken"
 			Expect(resolve(failedFor(old, true), v1alpha1.StateErroring)).To(BeFalse())
 		})
+
+		DescribeTable("a processed Complete Job, against the live Node",
+			func(passStage v1alpha1.Stage, passState v1alpha1.State, liveStage v1alpha1.Stage, liveState v1alpha1.State, kept bool) {
+				pass, scr := nodeWithEntry(passState, passStage)
+				live, _ := nodeWithEntry(liveState, liveStage)
+				existing := createJobFromPackage(validOpts(), pkg, wrapper.NewSkyhookWrapper(scr), nodeName, v1alpha1.StageApply)
+				existing.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				existing.Annotations[annotationStateRecorded] = annotationValueTrue
+
+				// The cache holds this pass's Node and only the uncached reader sees the live one, so
+				// reading the wrong one shows up as a wrong verdict.
+				r, c := newReconciler(pass.DeepCopy(), scr, existing)
+				r.uncached = newFakeClientBuilder().WithScheme(c.Scheme()).WithObjects(live).Build()
+				skyhookNode, err := wrapper.NewSkyhookNode(pass, scr)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(r.handleExistingJob(ctx, existing, pkg, skyhookNode, v1alpha1.StageApply)).To(Succeed())
+
+				var got batchv1.Job
+				err = c.Get(ctx, client.ObjectKeyFromObject(existing), &got)
+				if kept {
+					Expect(err).ToNot(HaveOccurred())
+					Expect(got.DeletionTimestamp).To(BeNil())
+				} else {
+					Expect(apierrors.IsNotFound(err) || err == nil && got.DeletionTimestamp != nil).To(BeTrue())
+				}
+			},
+			Entry("keeps it when the live entry has moved to the next stage",
+				v1alpha1.StageApply, v1alpha1.StateInProgress, v1alpha1.StageConfig, v1alpha1.StateInProgress, true),
+			Entry("keeps it when the live entry has completed the stage",
+				v1alpha1.StageApply, v1alpha1.StateInProgress, v1alpha1.StageApply, v1alpha1.StateComplete, true),
+			Entry("keeps it when this pass reset the entry but has not saved it yet",
+				v1alpha1.StageApply, v1alpha1.StateInProgress, v1alpha1.StageUninstall, v1alpha1.StateComplete, true),
+			Entry("deletes it when the live entry matches and waits on this stage",
+				v1alpha1.StageApply, v1alpha1.StateInProgress, v1alpha1.StageApply, v1alpha1.StateInProgress, false),
+			Entry("deletes it when the live entry matches at an earlier stage that leads into this one",
+				v1alpha1.StageUninstall, v1alpha1.StateComplete, v1alpha1.StageUninstall, v1alpha1.StateComplete, false),
+		)
 	})
 
 	Describe("rerun predicate", func() {

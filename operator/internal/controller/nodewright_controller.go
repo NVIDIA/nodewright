@@ -148,6 +148,10 @@ type SkyhookOperatorOptions struct {
 	RuntimeRequiredTaint string        `env:"RUNTIME_REQUIRED_TAINT, default=nodewright.nvidia.com=runtime-required:NoSchedule"`
 	AgentImage           string        `env:"AGENT_IMAGE, default=ghcr.io/nvidia/nodewright/agent:latest"` // TODO: pin a released agent version instead of :latest
 	AgentLogRoot         string        `env:"AGENT_LOG_ROOT, default=/var/log/skyhook"`
+	// NodeMetadataConfigMaps keeps one <nodewright>-<node>-metadata ConfigMap per node and mounts
+	// it into package pods at /skyhook-package/node-metadata. Off, the operator writes and mounts
+	// none, and deletes the ones it wrote before.
+	NodeMetadataConfigMaps bool `env:"NODE_METADATA_CONFIGMAPS, default=false"`
 	// MIGRATION-SHIM: transition-only for the skyhook.nvidia.com -> nodewright.nvidia.com
 	// rename. LegacyCleanupDelay is how long after a Skyhook finishes migrating the
 	// operator keeps its legacy skyhook.nvidia.com node state / pods / ConfigMap labels
@@ -2494,6 +2498,10 @@ func generateSafeName(maxLen int, nameParts ...string) string {
 }
 
 func (r *SkyhookReconciler) UpsertNodeLabelsAnnotationsPackages(ctx context.Context, skyhook *wrapper.Skyhook, node *corev1.Node) error {
+	if !r.opts.NodeMetadataConfigMaps {
+		return nil
+	}
+
 	// No work to do if there is no labels or annotations for node
 	if len(node.Labels) == 0 && len(node.Annotations) == 0 {
 		return nil
@@ -3625,6 +3633,10 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 		return false, nil
 	}
 
+	if !r.opts.NodeMetadataConfigMaps {
+		return r.deleteNodeMetadataConfigMaps(ctx, skyhookName, list.Items)
+	}
+
 	existingCMs := make(map[string]corev1.ConfigMap)
 	for _, cm := range list.Items {
 		existingCMs[cm.Name] = cm
@@ -3638,7 +3650,9 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 	update := false
 	errs := make([]error, 0)
 	for k, v := range existingCMs {
-		if _, ok := shouldExist[k]; !ok {
+		// One already terminating (another controller's finalizer holds it) is not deleted again:
+		// the delete would succeed on every pass and cut each reconcile short.
+		if _, ok := shouldExist[k]; !ok && v.DeletionTimestamp.IsZero() {
 			update = true
 			err := r.Delete(ctx, &v)
 			if err != nil {
@@ -3679,6 +3693,73 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 	}
 
 	return update, utilerrors.NewAggregate(errs)
+}
+
+// deleteNodeMetadataConfigMaps deletes a NodeWright's per-node metadata ConfigMaps once they are
+// turned off, except any that an unfinished Job's pod template still names. Such a Job was built
+// while they were on, and a package pod mounts the volume without optional, so the next pod the Job
+// starts would sit in ContainerCreating until its deadline. They are deleted on a pass after it finishes.
+// A labelled ConfigMap the NodeWright does not control is left alone: it is not the operator's.
+func (r *SkyhookReconciler) deleteNodeMetadataConfigMaps(ctx context.Context, skyhookName string, configMaps []corev1.ConfigMap) (bool, error) {
+	nodewright, err := r.dal.GetSkyhook(ctx, skyhookName)
+	if err != nil {
+		return false, fmt.Errorf("getting nodewright %s for node metadata cleanup: %w", skyhookName, err)
+	}
+	// Already gone: garbage collection removes the ConfigMaps it controlled.
+	if nodewright == nil {
+		return false, nil
+	}
+
+	jobs, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{fmt.Sprintf("%s/name", v1alpha1.METADATA_PREFIX): skyhookName},
+	)
+	if err != nil {
+		return false, fmt.Errorf("listing jobs for nodewright %s: %w", skyhookName, err)
+	}
+	inUse := make(map[string]struct{})
+	if jobs != nil {
+		for i := range jobs.Items {
+			if jobFinished(&jobs.Items[i]) {
+				continue
+			}
+			for _, volume := range jobs.Items[i].Spec.Template.Spec.Volumes {
+				if volume.ConfigMap != nil {
+					inUse[volume.ConfigMap.Name] = struct{}{}
+				}
+			}
+		}
+	}
+
+	deleted := false
+	failed := make([]error, 0)
+	for i := range configMaps {
+		cm := &configMaps[i]
+		// One already terminating is skipped like a held one: deleting it again would succeed on
+		// every pass, and each success cuts the reconcile short for every NodeWright.
+		if _, ok := inUse[cm.Name]; ok || !metav1.IsControlledBy(cm, nodewright) || !cm.DeletionTimestamp.IsZero() {
+			continue
+		}
+		// The UID precondition binds the delete to the ConfigMap checked above: a same-name one
+		// created since the list was read is refused (Conflict) instead of deleted unchecked.
+		err := r.Delete(ctx, cm, client.Preconditions{UID: &cm.UID})
+		switch {
+		case err == nil:
+			deleted = true
+		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+		default:
+			failed = append(failed, fmt.Errorf("deleting node metadata config map [%s]: %w", cm.Name, err))
+		}
+	}
+
+	// Logged rather than returned: an error ends the whole reconcile pass, so a ConfigMap that cannot
+	// be deleted would stall every NodeWright's rollout for a cleanup. The next pass retries.
+	if len(failed) > 0 {
+		log.FromContext(ctx).Error(failed[0], "could not delete node metadata ConfigMaps; retrying on the next pass",
+			"nodewright", skyhookName, "failed", len(failed))
+	}
+
+	return deleted, nil
 }
 
 // JobExists reports whether an unfinished stage Job for this package still runs on the node. A
@@ -3740,7 +3821,7 @@ func (r *SkyhookReconciler) nodesWithUnfinishedJobs(ctx context.Context, skyhook
 // is a benign race won by another pass; a timed-out Job whose entry sits erroring is
 // left in place to absorb the recreate; an unprocessed completion is left for JobReconcile; and a
 // stale-spec unfinished Job or a processed finished Job is foreground-deleted so the stage can
-// re-run next pass.
+// re-run next pass, unless the live Node shows this pass's view of the package is stale.
 func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1.Job, _package *v1alpha1.Package, skyhookNode wrapper.SkyhookNode, stage v1alpha1.Stage) error {
 	existing, err := r.dal.GetJob(ctx, want.Namespace, want.Name)
 	if err != nil {
@@ -3775,7 +3856,41 @@ func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1
 		jobMatchesPackage(r.opts, _package, *existing, skyhookNode.GetSkyhook(), stage) {
 		return nil
 	}
+
+	// This pass's Node can predate the completion recorded when the Job was processed, and deleting
+	// on it would drop a Job whose stage is already done. Leave the call to a pass that sees the
+	// live entry.
+	stale, err := r.packageEntryStale(ctx, skyhookNode, _package)
+	if err != nil {
+		return err
+	}
+	if stale {
+		return nil
+	}
 	return deleteJobForeground(ctx, r.Client, existing, "finished job superseded by a recreate attempt")
+}
+
+// packageEntryStale reports whether the package's entry on the live Node differs from this pass's.
+func (r *SkyhookReconciler) packageEntryStale(ctx context.Context, skyhookNode wrapper.SkyhookNode, _package *v1alpha1.Package) (bool, error) {
+	node := &corev1.Node{}
+	if err := uncachedReader(r.uncached, r.Client).Get(ctx, types.NamespacedName{Name: skyhookNode.GetNode().Name}, node); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("error getting live node %s: %w", skyhookNode.GetNode().Name, err)
+	}
+	live, err := wrapper.NewSkyhookNodeOnly(node, skyhookNode.GetSkyhook().Name)
+	if err != nil {
+		return false, fmt.Errorf("error wrapping node %s: %w", node.Name, err)
+	}
+	want, wantFound := skyhookNode.PackageStatus(_package.GetUniqueName())
+	got, gotFound := live.PackageStatus(_package.GetUniqueName())
+	stale := wantFound != gotFound || (wantFound && (want.Stage != got.Stage || want.State != got.State))
+	if stale {
+		log.FromContext(ctx).Info("keeping finished job: this pass's package entry differs from the live node",
+			"node", node.Name, "package", _package.GetUniqueName(), "pass", want, "live", got)
+	}
+	return stale, nil
 }
 
 // entryErroringAtStage reports whether this package's node-state entry sits at (stage, erroring),
