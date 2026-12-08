@@ -485,7 +485,13 @@ var _ = Describe("Jobs execution swap", func() {
 		}
 		complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
 		failed := batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}
-		failing := batchv1.JobCondition{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue}
+		// failingSince is a FailureTarget reached the given time ago: a fresh one is still resolving,
+		// and one past failureTargetGrace is the unreachable-node case that never goes terminal.
+		failingSince := func(ago time.Duration) batchv1.JobCondition {
+			return batchv1.JobCondition{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-ago))}
+		}
+		fresh, stale := failingSince(time.Minute), failingSince(failureTargetGrace+time.Minute)
 		apply := func(outcome jobOutcome) packageJobs {
 			return packageJobs{nodeName: {{pkg: "tuning-1.0.0", stage: v1alpha1.StageApply}: outcome}}
 		}
@@ -508,8 +514,12 @@ var _ = Describe("Jobs execution swap", func() {
 			// The success is on the node by now, even if a read of the node from before it is not.
 			Entry("complete and processed", processed(stageJob(v1alpha1.StageApply, complete)), apply(jobSucceeded)),
 			Entry("failed and processed", processed(stageJob(v1alpha1.StageApply, failed)), packageJobs{}),
-			Entry("failing", stageJob(v1alpha1.StageApply, failing), packageJobs{}),
-			Entry("failed with its failure target, not processed yet", stageJob(v1alpha1.StageApply, failing, failed), packageJobs{}),
+			// The Job controller has yet to record a fresh FailureTarget, so the batch waits for it.
+			Entry("at a fresh FailureTarget", stageJob(v1alpha1.StageApply, fresh), apply(jobInFlight)),
+			Entry("failed at a fresh FailureTarget, not processed yet", stageJob(v1alpha1.StageApply, fresh, failed), apply(jobInFlight)),
+			// A stale FailureTarget never goes terminal, so the entry's failure is its outcome.
+			Entry("at a FailureTarget past the grace window", stageJob(v1alpha1.StageApply, stale), packageJobs{}),
+			Entry("failed at a FailureTarget past the grace window, not processed yet", stageJob(v1alpha1.StageApply, stale, failed), packageJobs{}),
 			Entry("controlled by an earlier NodeWright of the same name", ownedBy("earlier-uid", stageJob(v1alpha1.StageApply)), packageJobs{}),
 			Entry("owned without being controlled", notControlled(stageJob(v1alpha1.StageApply)), packageJobs{}),
 		)
@@ -564,6 +574,21 @@ var _ = Describe("Jobs execution swap", func() {
 		It("sets the node erroring when only an earlier NodeWright's Job of the same name is running", func() {
 			job := stageJob(v1alpha1.StageApply)
 			job.OwnerReferences[0].UID = "earlier-uid"
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("sets the node waiting while the Job's FailureTarget is fresh", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{
+				Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now(),
+			})
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("sets the node erroring once the Job's FailureTarget is past the grace window", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{
+				Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-failureTargetGrace - time.Minute)),
+			})
 			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusErroring))
 		})
 	})

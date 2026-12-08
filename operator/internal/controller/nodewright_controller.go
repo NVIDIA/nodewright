@@ -3858,9 +3858,11 @@ func (r *SkyhookReconciler) listPackageJobs(ctx context.Context, skyhook *wrappe
 		switch {
 		case jobProcessed(job) && hasJobCondition(job, batchv1.JobComplete):
 			jobs.add(nodeName, pkg, stage, jobSucceeded)
-		case jobProcessed(job) || hasJobCondition(job, batchv1.JobFailureTarget):
-			// A processed failure is already the node's erroring entry. A failing Job is left out
-			// too: its outcome is the failure the entry shows, and a stale one is never processed.
+		case jobProcessed(job) || failureTargetStale(job):
+			// A processed failure is already the node's erroring entry. A Job stuck at FailureTarget
+			// past the grace window is the unreachable-node case: it never goes terminal, so the
+			// failure the entry shows is its outcome. A fresh FailureTarget is still resolving and
+			// stays in flight until the Job controller records it.
 		default:
 			jobs.add(nodeName, pkg, stage, jobInFlight)
 		}

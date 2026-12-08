@@ -4714,20 +4714,66 @@ var _ = Describe("batch accounting across a status the operator imposes", func()
 		Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
 	})
 
-	DescribeTable("batchHeldByJobs holds the batch until every node's Jobs settle",
-		// node-a's demo entry reads erroring at config.
-		func(nodeName string, stage v1alpha1.Stage, outcome jobOutcome, want bool) {
+	// pick records the nodes as picked for the batch in flight, as selection does.
+	pick := func(rollout SkyhookNodes, names ...string) {
+		status := &rollout.GetSkyhook().Status
+		if status.NodePriority == nil {
+			status.NodePriority = map[string]metav1.Time{}
+		}
+		for _, name := range names {
+			status.NodePriority[name] = metav1.Now()
+		}
+	}
+
+	blocked := func(_ SkyhookNodes, node wrapper.SkyhookNode) { node.SetStatus(v1alpha1.StatusBlocked) }
+	unpicked := func(rollout SkyhookNodes, node wrapper.SkyhookNode) {
+		rollout.GetSkyhook().RemoveNodePriority(node.GetNode().Name)
+	}
+
+	DescribeTable("batchHeldByJobs holds the batch until the Jobs of every node holding a slot settle",
+		// node-a's demo entry reads erroring at config and node-c's in_progress at apply, and every
+		// node is picked for the batch; mark, when given, changes the node named.
+		func(nodeName string, stage v1alpha1.Stage, outcome jobOutcome, mark func(SkyhookNodes, wrapper.SkyhookNode), want bool) {
 			rollout, _ := build()
+			_, running := rollout.GetNode("node-c")
+			Expect(running.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateInProgress, v1alpha1.StageApply, 0, "")).To(Succeed())
+			pick(rollout, "node-a", "node-b", "node-c")
+			if mark != nil {
+				_, node := rollout.GetNode(nodeName)
+				mark(rollout, node)
+			}
 			jobs := packageJobs{}
 			jobs.add(nodeName, "demo-1.0.0", stage, outcome)
 			Expect(batchHeldByJobs(rollout.GetCompartments()[v1alpha1.DefaultCompartmentName], rollout, jobs)).To(Equal(want))
 		},
-		Entry("a Job in flight", "node-c", v1alpha1.StageApply, jobInFlight, true),
-		Entry("a recorded success the node's entry does not show yet", "node-a", v1alpha1.StageConfig, jobSucceeded, true),
-		Entry("a recorded success for a stage the entry has left", "node-a", v1alpha1.StageApply, jobSucceeded, false),
-		Entry("a recorded success the node's entry shows", "node-b", v1alpha1.StageConfig, jobSucceeded, false),
-		Entry("a Job in flight on a node outside the compartment", "node-z", v1alpha1.StageApply, jobInFlight, false),
+		Entry("a Job in flight", "node-c", v1alpha1.StageApply, jobInFlight, nil, true),
+		Entry("a recorded success the node's entry does not show yet", "node-a", v1alpha1.StageConfig, jobSucceeded, nil, true),
+		Entry("a recorded success for a stage the entry has left", "node-a", v1alpha1.StageApply, jobSucceeded, nil, false),
+		Entry("a recorded success the node's entry shows", "node-b", v1alpha1.StageConfig, jobSucceeded, nil, false),
+		Entry("a Job in flight on a node outside the compartment", "node-z", v1alpha1.StageApply, jobInFlight, nil, false),
+		// An ignored or untolerated node reads blocked and holds no slot, so new batches start without it.
+		Entry("a Job in flight on a blocked node", "node-c", v1alpha1.StageApply, jobInFlight, blocked, false),
+		Entry("a Job in flight on a node not picked for the batch", "node-c", v1alpha1.StageApply, jobInFlight, unpicked, false),
 	)
+
+	It("scores a batch without waiting for a Job on a node ignored after it was picked", func() {
+		rollout, all := build()
+		// The first batch is still running: node-b has completed and node-a's Job is running.
+		rollout.GetCompartments()[v1alpha1.DefaultCompartmentName].BatchState = v1alpha1.BatchProcessingState{CurrentBatch: 1}
+		pick(rollout, "node-a", "node-b")
+		_, running := rollout.GetNode("node-a")
+		Expect(running.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateInProgress, v1alpha1.StageApply, 0, "")).To(Succeed())
+		running.SetStatus(v1alpha1.StatusInProgress)
+		inFlight := packageJobs{}
+		inFlight.add("node-a", "demo-1.0.0", v1alpha1.StageApply, jobInFlight)
+
+		ignore(true)(rollout, running)
+		IntrospectSkyhook(rollout, all, nil, inFlight, testLogger)
+		Expect(running.Status()).To(Equal(v1alpha1.StatusBlocked))
+		state := batch(rollout)
+		Expect(state.CurrentBatch).To(Equal(2), "node-a holds no slot, so the batch is scored without waiting for its Job")
+		Expect(state.ConsecutiveFailures).To(Equal(0))
+	})
 
 	It("batchHeldByJobs holds nothing back without Jobs", func() {
 		rollout, _ := build()
@@ -4780,6 +4826,7 @@ var _ = Describe("batch accounting across a status the operator imposes", func()
 		rollout, all := build()
 		// The first batch is still running: node-a has failed for good and node-b's Job retries.
 		rollout.GetCompartments()[v1alpha1.DefaultCompartmentName].BatchState = v1alpha1.BatchProcessingState{CurrentBatch: 1}
+		pick(rollout, "node-a", "node-b")
 		_, retrying := rollout.GetNode("node-b")
 		Expect(retrying.Upsert(demo.PackageRef, demo.Image, v1alpha1.StateErroring, v1alpha1.StageApply, 1, "")).To(Succeed())
 		retrying.SetStatus(v1alpha1.StatusInProgress)

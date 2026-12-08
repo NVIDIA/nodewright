@@ -1567,8 +1567,8 @@ type jobOutcome uint8
 
 const (
 	// jobInFlight is a Job whose outcome the Job controller has yet to record: one still running
-	// or suspended by a pause, or one that has finished but is not processed yet. An erroring
-	// entry may still end in success.
+	// or suspended by a pause, one at a fresh FailureTarget, or one that has finished but is not
+	// processed yet. An erroring entry may still end in success.
 	jobInFlight jobOutcome = iota + 1
 	// jobSucceeded is a Job whose success the Job controller has recorded. It writes the outcome
 	// to the node before it marks the Job, so an entry that still reads otherwise is an older read
@@ -1614,12 +1614,20 @@ func hasFailedPackage(node wrapper.SkyhookNode, skyhook SkyhookNodes, jobs packa
 	return false
 }
 
-// batchHeldByJobs reports whether a node of the compartment has a Job its batch must wait for: one
-// in flight, or one whose recorded success the node's package entry does not show yet. Either
-// can hide behind a status the operator imposes, which IsBatchComplete does not look past.
+// batchHeldByJobs reports whether a node that holds a slot in the batch has a Job the batch must
+// wait for: one in flight, or one whose recorded success the node's package entry does not show
+// yet. Either can hide behind a status the operator imposes, which IsBatchComplete does not look
+// past. A node that holds no slot does not hold the batch: new batches start without it, so
+// waiting for its Job would merge them into one score, or score none if the Job never settles.
 func batchHeldByJobs(compartment *wrapper.Compartment, skyhook SkyhookNodes, jobs packageJobs) bool {
 	for _, node := range compartment.GetNodes() {
 		name := node.GetNode().Name
+		// An ignored or untolerated node reads blocked, and selection gives it no slot, though it
+		// keeps its NodePriority entry and its active package entry, so HoldsBatchSlot alone would
+		// still count it.
+		if len(jobs[name]) == 0 || !wrapper.HoldsBatchSlot(node) || node.Status() == v1alpha1.StatusBlocked {
+			continue
+		}
 		for _, outcome := range jobs[name] {
 			if outcome == jobInFlight {
 				return true
