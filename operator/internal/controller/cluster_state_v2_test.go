@@ -4775,6 +4775,31 @@ var _ = Describe("batch accounting across a status the operator imposes", func()
 		Expect(state.ConsecutiveFailures).To(Equal(0))
 	})
 
+	// Under sequencing: all only the NodeWright reads waiting; its nodes keep their own status, as a
+	// node that reads erroring already does without this change.
+	DescribeTable("reads a failed node erroring while a sequencing: all NodeWright ahead of it runs",
+		func(from v1alpha1.Status) {
+			higher := v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: "higher"},
+				Spec: v1alpha1.NodeWrightSpec{
+					Priority:     1,
+					Sequencing:   v1alpha1.SequencingAll,
+					NodeSelector: metav1.LabelSelector{MatchLabels: map[string]string{"shared": "true"}},
+					Packages:     v1alpha1.Packages{reboot.Name: reboot},
+				},
+			}
+			rollout, all := build(higher)
+			_, failed := rollout.GetNode("node-a")
+			failed.SetStatus(from)
+			IntrospectSkyhook(rollout, all, nil, nil, testLogger)
+			Expect(rollout.Status()).To(Equal(v1alpha1.StatusWaiting))
+			Expect(failed.Status()).To(Equal(v1alpha1.StatusErroring))
+			Expect(batch(rollout).ConsecutiveFailures).To(Equal(1))
+		},
+		Entry("from erroring", v1alpha1.StatusErroring),
+		Entry("from waiting, as left by a pass under sequencing: node", v1alpha1.StatusWaiting),
+	)
+
 	It("batchHeldByJobs holds nothing back without Jobs", func() {
 		rollout, _ := build()
 		Expect(batchHeldByJobs(rollout.GetCompartments()[v1alpha1.DefaultCompartmentName], rollout, nil)).To(BeFalse())

@@ -593,6 +593,143 @@ var _ = Describe("Jobs execution swap", func() {
 		})
 	})
 
+	Describe("recovering a compartment that a failure hidden from it stopped", func() {
+		// worker-1's apply failed for good while the NodeWright was paused, and its Job is gone, as
+		// after a spec edit while paused: the entry reads erroring with no Job. Once the pause ended
+		// it read erroring, and its batch, scored with worker-2's success, stopped the compartment at
+		// failureThreshold. worker-3 has not run. Each pass rebuilds the state from the cluster, as
+		// Reconcile does.
+		const policyName = "fixed"
+		stopped := func(failureThreshold int) (*SkyhookReconciler, client.WithWatch) {
+			GinkgoHelper()
+			nodes := []*corev1.Node{
+				{ObjectMeta: metav1.ObjectMeta{Name: nodeName}},
+				{ObjectMeta: metav1.ObjectMeta{Name: "worker-2"}},
+				{ObjectMeta: metav1.ObjectMeta{Name: "worker-3"}},
+			}
+			failed, err := wrapper.NewSkyhookNodeOnly(nodes[0], skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(failed.Upsert(pkg.PackageRef, image, v1alpha1.StateErroring, v1alpha1.StageApply, 3, "")).To(Succeed())
+			failed.SetStatus(v1alpha1.StatusErroring)
+			done, err := wrapper.NewSkyhookNodeOnly(nodes[1], skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(done.Upsert(pkg.PackageRef, image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+			done.SetStatus(v1alpha1.StatusComplete)
+
+			scr := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: skyhookName, UID: nodeWrightUID, Generation: 1},
+				Spec:       v1alpha1.NodeWrightSpec{DeploymentPolicy: policyName, Packages: v1alpha1.Packages{pkg.Name: *pkg}},
+				Status: v1alpha1.NodeWrightStatus{
+					Status:       v1alpha1.StatusErroring,
+					NodePriority: map[string]metav1.Time{nodeName: metav1.Now()},
+					CompartmentStatuses: map[string]v1alpha1.CompartmentStatus{
+						v1alpha1.DefaultCompartmentName: {Matched: 3, BatchState: &v1alpha1.BatchProcessingState{
+							CurrentBatch: 2, CompletedNodes: 1, FailedNodes: 1, ConsecutiveFailures: failureThreshold,
+							LastBatchSize: 2, LastBatchFailed: true, ShouldStop: true,
+						}},
+					},
+				},
+			}
+			policy := &v1alpha1.DeploymentPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: policyName},
+				Spec: v1alpha1.DeploymentPolicySpec{Default: v1alpha1.PolicyDefault{
+					Budget: v1alpha1.DeploymentBudget{Count: ptr(3)},
+					Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{
+						InitialBatch: ptr(2), BatchThreshold: ptr(100),
+						FailureThreshold: ptr(failureThreshold), SafetyLimit: ptr(100),
+					}},
+				}},
+			}
+			return newReconciler(nodes[0], nodes[1], nodes[2], scr, policy)
+		}
+
+		// pass reconciles once, as Reconcile does: introspect and save, then run the packages.
+		pass := func(r *SkyhookReconciler, c client.Client) {
+			GinkgoHelper()
+			var nodes corev1.NodeList
+			Expect(c.List(ctx, &nodes)).To(Succeed())
+			var nodeWrights v1alpha1.NodeWrightList
+			Expect(c.List(ctx, &nodeWrights)).To(Succeed())
+			var policies v1alpha1.DeploymentPolicyList
+			Expect(c.List(ctx, &policies)).To(Succeed())
+			state, err := BuildState(&nodeWrights, &nodes, &policies)
+			Expect(err).ToNot(HaveOccurred())
+			_, err = r.introspectAndPersistSkyhook(ctx, state, state.skyhooks[0])
+			Expect(err).ToNot(HaveOccurred())
+			_, err = r.RunSkyhookPackages(ctx, state, NewNodePicker(GinkgoLogr, nil), state.skyhooks[0])
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		// resetBatchState writes what kubectl nodewright deployment-policy reset writes.
+		resetBatchState := func(c client.Client) {
+			GinkgoHelper()
+			var nodeWright v1alpha1.NodeWright
+			Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, &nodeWright)).To(Succeed())
+			nodeWright.ResetCompartmentBatchStates()
+			Expect(c.Status().Update(ctx, &nodeWright)).To(Succeed())
+		}
+
+		// resetNode removes what kubectl nodewright node reset removes from worker-1.
+		resetNode := func(c client.Client) {
+			GinkgoHelper()
+			var node corev1.Node
+			Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, &node)).To(Succeed())
+			for _, key := range []string{"nodeState_", "status_", "drainStart_", "version_", "autoTaint_"} {
+				delete(node.Annotations, v1alpha1.METADATA_PREFIX+"/"+key+skyhookName)
+			}
+			delete(node.Labels, v1alpha1.METADATA_PREFIX+"/status_"+skyhookName)
+			Expect(c.Update(ctx, &node)).To(Succeed())
+		}
+
+		applyJobsOnFailedNode := func(c client.Client) []batchv1.Job {
+			GinkgoHelper()
+			var jobs batchv1.JobList
+			Expect(c.List(ctx, &jobs, client.InNamespace(namespace), client.MatchingLabels{nodeLabel: nodeName})).To(Succeed())
+			var apply []batchv1.Job
+			for _, job := range jobs.Items {
+				if job.Labels[stageLabel] == string(v1alpha1.StageApply) {
+					apply = append(apply, job)
+				}
+			}
+			return apply
+		}
+
+		shouldStop := func(c client.Client) bool {
+			GinkgoHelper()
+			var nodeWright v1alpha1.NodeWright
+			Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, &nodeWright)).To(Succeed())
+			return nodeWright.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState.ShouldStop
+		}
+
+		It("runs the failed stage again with a fresh Job after a batch reset, when another failed batch stays under failureThreshold", func() {
+			r, c := stopped(2)
+			pass(r, c)
+			Expect(applyJobsOnFailedNode(c)).To(BeEmpty(), "the stopped compartment starts nothing")
+
+			resetBatchState(c)
+			pass(r, c)
+			Expect(shouldStop(c)).To(BeFalse(), "the reset scores the failure again as the first batch, one under the threshold")
+			Expect(applyJobsOnFailedNode(c)).To(HaveLen(1))
+		})
+
+		It("stops again after a batch reset alone when that failed batch reaches failureThreshold", func() {
+			r, c := stopped(1)
+			resetBatchState(c)
+			pass(r, c)
+			Expect(shouldStop(c)).To(BeTrue())
+			Expect(applyJobsOnFailedNode(c)).To(BeEmpty())
+		})
+
+		It("runs the node's packages again after a node reset and then a batch reset", func() {
+			r, c := stopped(1)
+			resetNode(c)
+			resetBatchState(c)
+			pass(r, c)
+			Expect(shouldStop(c)).To(BeFalse())
+			Expect(applyJobsOnFailedNode(c)).To(HaveLen(1))
+		})
+	})
+
 	Describe("pod watch", func() {
 		// sandboxCondition is the pod's PodReadyToStartContainers condition, last changed the given
 		// time after sandboxEpoch.
