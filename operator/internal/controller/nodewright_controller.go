@@ -3914,7 +3914,7 @@ func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1
 	// This pass's Node can predate the completion recorded when the Job was processed, and deleting
 	// on it would drop a Job whose stage is already done. Leave the call to a pass that sees the
 	// live entry.
-	stale, err := r.packageEntryStale(ctx, skyhookNode, _package)
+	stale, err := r.packageEntryStale(ctx, skyhookNode, _package.PackageRef)
 	if err != nil {
 		return err
 	}
@@ -3925,7 +3925,7 @@ func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1
 }
 
 // packageEntryStale reports whether the package's entry on the live Node differs from this pass's.
-func (r *SkyhookReconciler) packageEntryStale(ctx context.Context, skyhookNode wrapper.SkyhookNode, _package *v1alpha1.Package) (bool, error) {
+func (r *SkyhookReconciler) packageEntryStale(ctx context.Context, skyhookNode wrapper.SkyhookNode, _package v1alpha1.PackageRef) (bool, error) {
 	node := &corev1.Node{}
 	if err := uncachedReader(r.uncached, r.Client).Get(ctx, types.NamespacedName{Name: skyhookNode.GetNode().Name}, node); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -4155,7 +4155,10 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 			}
 
 			if jobFinished(job) {
-				if r.shouldDeleteFinishedJob(job, pkg, nodeState, skyhook) {
+				rerun, err := r.finishedJobNeedsDelete(ctx, job, pkg, node, nodeState, skyhook)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("error checking finished job %s: %w", job.Name, err))
+				} else if rerun {
 					if err := deleteJobForeground(ctx, r.Client, job, "finished job no longer recorded as done in node state"); err != nil {
 						errs = append(errs, fmt.Errorf("error deleting finished job %s: %w", job.Name, err))
 					} else {
@@ -4182,6 +4185,22 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 	}
 
 	return update, utilerrors.NewAggregate(errs)
+}
+
+// finishedJobNeedsDelete is shouldDeleteFinishedJob confirmed against the live Node. This pass's
+// Node can predate the outcome the Job controller recorded when it processed the Job, and deleting
+// on it would drop a Job whose stage is done. A later pass whose Node is still that old would then
+// read the erroring entry with no Job beside it as a failure, so leave the call to a pass that sees
+// the live entry, as handleExistingJob does.
+func (r *SkyhookReconciler) finishedJobNeedsDelete(ctx context.Context, job *batchv1.Job, pkg *PackageSkyhook, node wrapper.SkyhookNode, nodeState v1alpha1.NodeState, skyhook SkyhookNodes) (bool, error) {
+	if !r.shouldDeleteFinishedJob(job, pkg, nodeState, skyhook) {
+		return false, nil
+	}
+	stale, err := r.packageEntryStale(ctx, node, pkg.PackageRef)
+	if err != nil {
+		return false, err
+	}
+	return !stale, nil
 }
 
 // shouldDeleteFinishedJob is the rerun predicate: a state-recorded finished Job is deleted once

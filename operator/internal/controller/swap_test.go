@@ -1610,6 +1610,43 @@ var _ = Describe("Jobs execution swap", func() {
 			Entry("deletes it when the live entry matches at an earlier stage that leads into this one",
 				v1alpha1.StageUninstall, v1alpha1.StateComplete, v1alpha1.StageUninstall, v1alpha1.StateComplete, false),
 		)
+
+		// ValidateRunningPackages deletes a processed finished Job whose stage this pass's Node does
+		// not show done. A pass whose Node predates the recorded success must not, or a later pass
+		// whose Node is still that old reads the erroring entry with no Job beside it as a failure.
+		DescribeTable("ValidateRunningPackages, for a processed Complete Job, against the live Node",
+			func(passState, liveState v1alpha1.State, kept bool) {
+				pass, scr := nodeWithEntry(passState, v1alpha1.StageApply)
+				live, _ := nodeWithEntry(liveState, v1alpha1.StageApply)
+				existing := createJobFromPackage(validOpts(), pkg, wrapper.NewSkyhookWrapper(scr), nodeName, v1alpha1.StageApply)
+				existing.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				existing.Annotations[annotationStateRecorded] = annotationValueTrue
+				// The operator stamps the package on every Job it creates; validation reads it back.
+				Expect(SetPackages(existing, scr, image, v1alpha1.StageApply, pkg)).To(Succeed())
+
+				r, c := newReconciler(pass.DeepCopy(), scr, existing)
+				r.uncached = newFakeClientBuilder().WithScheme(c.Scheme()).WithObjects(live).Build()
+				state, err := BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*scr}},
+					&corev1.NodeList{Items: []corev1.Node{*pass}}, &v1alpha1.DeploymentPolicyList{})
+				Expect(err).ToNot(HaveOccurred())
+				_, err = r.ValidateRunningPackages(ctx, state.skyhooks[0], nil)
+				Expect(err).ToNot(HaveOccurred())
+
+				var got batchv1.Job
+				err = c.Get(ctx, client.ObjectKeyFromObject(existing), &got)
+				if kept {
+					Expect(err).ToNot(HaveOccurred())
+					Expect(got.DeletionTimestamp).To(BeNil())
+				} else {
+					Expect(apierrors.IsNotFound(err) || err == nil && got.DeletionTimestamp != nil).To(BeTrue())
+				}
+			},
+			Entry("keeps it when the live entry shows the success this pass's erroring entry predates",
+				v1alpha1.StateErroring, v1alpha1.StateComplete, true),
+			// A completion clobbered back to this stage still heals: the stage runs again.
+			Entry("deletes it when the live entry also waits on this stage",
+				v1alpha1.StateInProgress, v1alpha1.StateInProgress, false),
+		)
 	})
 
 	Describe("rerun predicate", func() {
