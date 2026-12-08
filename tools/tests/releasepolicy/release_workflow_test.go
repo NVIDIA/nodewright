@@ -24,6 +24,7 @@ package releasepolicy
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -516,37 +517,78 @@ func TestHelmChartKeepsSingleSubjectEvidence(t *testing.T) {
 		t.Errorf("%s uses cosign-attest-multiplatform; the Helm chart has no platform children to split evidence across", releasePath)
 	}
 
-	// The chart is verified where it is pushed to GHCR and again where it is
-	// copied to NGC, each against the digest that job itself produced.
-	wantSubjects := map[string]string{
-		"publish-chart":     "push-chart",
-		"publish-chart-ngc": "copy-oci",
+	// The chart is verified where it is pushed to GHCR. Staging verifies the GHCR chart again
+	// before writing to NGC, since its digest arrives by dispatch, then verifies the copy.
+	type chartJob struct{ workflow, job string }
+	wantSubjects := map[chartJob][]string{
+		{releasePath, "publish-chart"}:      {"push-chart"},
+		{chartNGCPath, "publish-chart-ngc"}: {"chart", "copy-oci"},
 	}
-	verifies := 0
-	for _, job := range loadWorkflow(t, releasePath).Jobs {
-		for _, verify := range job.Job.Steps.using("./.github/actions/cosign-verify-release") {
-			verifies++
-			stepID, ok := wantSubjects[job.ID]
-			if !ok {
-				t.Errorf("%s job %s calls cosign-verify-release; only %v verify the chart", releasePath, job.ID, wantSubjects)
+	for _, path := range []string{releasePath, chartNGCPath} {
+		for _, job := range loadWorkflow(t, path).Jobs {
+			verifies := job.Job.Steps.using("./.github/actions/cosign-verify-release")
+			want := wantSubjects[chartJob{path, job.ID}]
+			if len(verifies) != len(want) {
+				t.Errorf("%s job %s calls cosign-verify-release %d times, want %d (%v)", path, job.ID, len(verifies), len(want), want)
 				continue
 			}
-			for input, output := range map[string]string{"subject-name": "subject-name", "subject-digest": "digest"} {
-				want := "${{ steps." + stepID + ".outputs." + output + " }}"
-				if got := verify.With[input]; got != want {
-					t.Errorf("%s job %s verifies %s = %q, want %q", releasePath, job.ID, input, got, want)
+			for i, verify := range verifies {
+				for input, output := range map[string]string{"subject-name": "subject-name", "subject-digest": "digest"} {
+					wantValue := "${{ steps." + want[i] + ".outputs." + output + " }}"
+					if got := verify.With[input]; got != wantValue {
+						t.Errorf("%s job %s verify #%d %s = %q, want %q", path, job.ID, i+1, input, got, wantValue)
+					}
 				}
-			}
-			if value, present := verify.With["platform-digests"]; present {
-				t.Errorf(`%s job %s passes platform-digests = %q to chart verification.
+				if value, present := verify.With["platform-digests"]; present {
+					t.Errorf(`%s job %s passes platform-digests = %q to chart verification.
 A chart has no platforms, so every check must run against the one subject; a
 platform digest here would send verification looking for evidence on a manifest
-that does not exist.`, releasePath, job.ID, value)
+that does not exist.`, path, job.ID, value)
+				}
 			}
 		}
 	}
-	if verifies != len(wantSubjects) {
-		t.Errorf("%s calls cosign-verify-release %d times, want %d (GHCR and NGC)", releasePath, verifies, len(wantSubjects))
+}
+
+// TestChartDocsDoNotWaitOnNGC pins NGC staging of the chart outside "Create
+// GitHub Release". Publish Fern Docs runs only once that whole run succeeds, so
+// a job there waiting on an environment's reviewer holds every chart release's
+// docs until someone approves it, and skips them if nobody does.
+func TestChartDocsDoNotWaitOnNGC(t *testing.T) {
+	t.Parallel()
+	release := loadWorkflow(t, releasePath)
+	for _, job := range release.Jobs {
+		if job.Job.Environment != "" {
+			t.Errorf("%s job %s runs in environment %q; its approval would hold the docs publish", releasePath, job.ID, job.Job.Environment)
+		}
+	}
+
+	want := `gh workflow run ` + filepath.Base(chartNGCPath) + ` --ref "${GITHUB_REF_NAME}" -f digest="${DIGEST}"`
+	if dispatches := commandsInvoking(release.steps(), "gh workflow run"); !slices.Contains(dispatches, want) {
+		t.Errorf("%s does not dispatch the chart's NGC staging on its tag; want %q, found %q", releasePath, want, dispatches)
+	}
+	// The digest handed over is the one publish-chart pushed and verified.
+	for _, step := range release.steps() {
+		if len(commandsInvoking(Steps{step}, "gh workflow run")) > 0 && step.Env["DIGEST"] != "${{ needs.publish-chart.outputs.digest }}" {
+			t.Errorf("%s dispatches with DIGEST = %q, want the digest publish-chart verified", releasePath, step.Env["DIGEST"])
+		}
+	}
+
+	// The staging keeps the ngc-publish approval, and only a chart tag may enter it.
+	var staging *Job
+	for _, job := range loadWorkflow(t, chartNGCPath).Jobs {
+		if job.ID == "publish-chart-ngc" {
+			staging = &job.Job
+		}
+	}
+	if staging == nil {
+		t.Fatalf("%s has no publish-chart-ngc job", chartNGCPath)
+	}
+	if staging.Environment != "ngc-publish" {
+		t.Errorf("%s job publish-chart-ngc runs in environment %q, want ngc-publish", chartNGCPath, staging.Environment)
+	}
+	if want := "startsWith(github.ref, 'refs/tags/chart/')"; staging.If != want {
+		t.Errorf("%s job publish-chart-ngc has if = %q, want %q", chartNGCPath, staging.If, want)
 	}
 }
 
