@@ -61,28 +61,3 @@ data:
     color.bad=yellow
     allow.textmode=true
     how.nice.to.look=fairlyNice
----
-kind: ConfigMap
-apiVersion: v1
-metadata:
-  namespace: nodewright
-  labels:
-    nodewright.nvidia.com/skyhook-node-meta: config-skyhook
-  ownerReferences:
-  - apiVersion: nodewright.nvidia.com/v1alpha1
-    blockOwnerDeletion: true
-    controller: true
-    kind: NodeWright
-    name: config-skyhook
-data:
-  (length(@)): 3
-  labels.json:
-    (contains(@, 'nodewright.nvidia.com/test-node')): true
-    (contains(@, 'nodewright.nvidia.com/status_config-skyhook')): true
-  annotations.json:
-    (contains(@, 'nodewright.nvidia.com/status_config-skyhook')): true
-    (contains(@, 'nodewright.nvidia.com/nodeState_config-skyhook')): true
-  packages.json:
-    (contains(@, '"agentVersion"')): true
-    (contains(@, '"dexter"')): true
-    (contains(@, '"3.2.3"')): true

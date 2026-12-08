@@ -108,6 +108,15 @@ spec:
           ../../metrics_test.py nodewright_package_stage_count 1 -t package_name=foobar -t nodewright_name=simple-skyhook -t stage=config
     - assert:
         file: assert.yaml
+    - error:
+        ## node metadata is off by default, so no per-node metadata ConfigMap is written
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            namespace: nodewright
+            labels:
+              nodewright.nvidia.com/skyhook-node-meta: simple-skyhook
     - script:
         content: |
           kubectl wait --for=condition=Ready nodewright/simple-skyhook --timeout=30s
