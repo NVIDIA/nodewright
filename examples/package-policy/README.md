@@ -48,6 +48,15 @@ step is admitted when it should be refused, or refused for any reason other than
 refuses to start unless the cluster is at its starting state. `AUTO=1 ./demo.sh` runs straight
 through without waiting, which is a quick way to check the demo before presenting it.
 
+In a terminal of about 100 columns by 40 rows or more, `demo.sh` splits the screen. The top half
+keeps the package policy on the left and, on the right, the NodeWright the next step acts on:
+the manifest about to be applied, or the NodeWright as the cluster holds it, reread after each
+step so a refused change visibly leaves it as it was. Their titles say whether the policy is in
+effect yet and how the last step went. The commands and their output scroll in the bottom half.
+Size the window before you start: a resize redraws the screen and clears the output so far. In
+a smaller terminal, or with `SPLIT=0 ./demo.sh`, everything is printed inline, as in the
+walkthrough below.
+
 **The scripts never touch your own kubeconfig or current context.** They keep the demo cluster's
 kubeconfig, and the pulled chart, in `.demo/` (gitignored), and ignore any `KUBECONFIG` or
 `HELM_KUBE*` settings in your shell, so nothing they run can reach another cluster. To run your
