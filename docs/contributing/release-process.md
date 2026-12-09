@@ -404,6 +404,7 @@ Where possible, place a release tag on a commit that touches the component's own
 - [ ] The operator release the chart pins has finished publishing
 - [ ] `chart/values.yaml` pins that operator's tag and index digest, and the agent this line ships
 - [ ] `chart/Chart.yaml` `version` matches the chart tag, including any `-rc.N`, and `appVersion` is the operator version the chart pins
+- [ ] The chart release branch contains the required VEX updates, and the [release gate](#the-release-gate) passes for all four pinned operator and agent image digests (linux/amd64 and linux/arm64) before publication
 - [ ] For a final: the chart changelog cut has merged into the release branch, and nothing else has changed since the validated chart RC
 
 **After tagging:**
@@ -760,10 +761,13 @@ Code scanning alerts need write access to the repository, so these views are for
 
 ### The release gate
 
-`.github/actions/vuln-gate` runs in `operator-ci.yaml` and `agent-ci.yaml` (job `vuln-gate`, once per platform) and in `cli-release.yaml` (`publish-oci`, once each for linux/amd64 and windows/amd64), on every tag, release candidates included. It runs grype with the tag's own `.grype.yaml` and `.openvex.json`, `--only-fixed` and `--fail-on high`.
+`.github/actions/vuln-gate` runs in `operator-ci.yaml` and `agent-ci.yaml` (job `vuln-gate`, once per platform), in `cli-release.yaml` (`publish-oci`, once each for linux/amd64 and windows/amd64), and in `release.yml` for chart tags (operator and agent images, each on linux/amd64 and linux/arm64). The chart gate scans the image digests pinned in `chart/values.yaml`, not their tags, before publishing the chart. It runs grype with the tag's own `.grype.yaml` and `.openvex.json`, `--only-fixed` and `--fail-on high`.
+
+The chart gate is separate from the nSpect release review and does not replace it. Grype does not report every advisory, including some Go standard-library advisories.
 
 - For the images it runs after the per-platform images are pushed and before the version index is created, so a blocked release leaves no version tag, no signature and no `latest`.
 - For the CLI it runs after the index is pushed and before it is signed, so a blocked CLI release has a version tag but no signature, no `latest` and no GitHub Release, and `scripts/install-cli.sh` refuses it.
+- For the chart it scans the operator and agent digests in `chart/values.yaml` before `publish-chart` can package or push the chart. A change to `.openvex.json` used for a chart release must be on that chart tag's commit; land it on `main`, then cherry-pick it to the active `release/vX.Y.x` branch before tagging. This applies to agent VEX changes too, because the chart tag reads its VEX document from that release branch.
 - The log says only that the release was blocked and on which image. The findings are not printed, because a release run's log is public, and the gate does not upload SARIF, because `merge-gate.yaml` calls the image workflows on pull requests and would then have to grant them `security-events: write`.
 
 To see why a release was blocked, run the command the error names from a checkout of the blocked tag. It scans the image locally with the gate's settings and prints the findings, and it reads `.grype.yaml` and `.openvex.json` from the checkout, so any other checkout can report different findings than the gate did:
