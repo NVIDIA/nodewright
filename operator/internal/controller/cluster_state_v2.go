@@ -1321,7 +1321,7 @@ func (np *NodePicker) updateIgnoredNodesCondition(s SkyhookNodes, ignoredNodes [
 // for SCR true, we need to look at all nodes and compare state to current SCR. This should be reflected in the SCR too.
 
 // IntrospectSkyhook checks the current state of nodes, and SCR if they are in a bad mix, update to be correct
-func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtimeRequiredTolerations []corev1.Toleration, logger logr.Logger) bool {
+func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtimeRequiredTolerations []corev1.Toleration, jobs packageJobs, logger logr.Logger) bool {
 	change := false
 
 	scrStatus := skyhook.Status()
@@ -1359,6 +1359,17 @@ func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtime
 	for name, status := range skyhook.GetSkyhook().Status.NodeStatus {
 		previousNodeStatus[name] = status
 	}
+	// The Job controller marks a node erroring when a stage fails for good, and leaves the NodeWright
+	// status to this pass. A node that reads erroring before IntrospectNode re-derives it, after the
+	// last pass left it at another status, failed since that pass, even if a status the operator
+	// imposes hides it again now. Its batch has not counted it yet, so membership churn must not
+	// absorb it as a failure carried in.
+	for _, node := range skyhook.GetNodes() {
+		name := node.GetNode().Name
+		if previous, ok := previousNodeStatus[name]; ok && previous != v1alpha1.StatusErroring && node.Status() == v1alpha1.StatusErroring {
+			previousNodeStatus[name] = v1alpha1.StatusInProgress
+		}
+	}
 
 	if scrStatus != collectNodeStatus {
 		skyhook.SetStatus(collectNodeStatus)
@@ -1366,7 +1377,7 @@ func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtime
 	}
 
 	for _, node := range skyhook.GetNodes() {
-		if IntrospectNode(node, skyhook, allSkyhooks, runtimeRequiredTolerations, logger) {
+		if IntrospectNode(node, skyhook, allSkyhooks, runtimeRequiredTolerations, jobs, logger) {
 			change = true
 		}
 	}
@@ -1376,7 +1387,7 @@ func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtime
 	}
 
 	// Evaluate completed batches for compartments with deployment policies
-	if evaluateCompletedBatches(skyhook, previousNodeStatus) {
+	if evaluateCompletedBatches(skyhook, previousNodeStatus, batchFailure(skyhook, jobs), jobs) {
 		change = true
 	}
 
@@ -1389,7 +1400,9 @@ func IntrospectSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtime
 // evaluateCompletedBatches checks if any compartment batches are complete and evaluates them.
 // It returns true only when rollout state advances; checkpoint/status bookkeeping is
 // persisted separately and must not force the controller to abandon the rest of a reconcile.
-func evaluateCompletedBatches(skyhook SkyhookNodes, previousNodeStatus map[string]v1alpha1.Status) bool {
+// failed decides which nodes count as failed; a nil failed counts the nodes that read Erroring.
+// jobs holds a batch back until its nodes' Jobs settle; nil holds nothing back.
+func evaluateCompletedBatches(skyhook SkyhookNodes, previousNodeStatus map[string]v1alpha1.Status, failed wrapper.NodeFailed, jobs packageJobs) bool {
 	compartments := skyhook.GetCompartments()
 	if len(compartments) == 0 {
 		return false // No compartments to evaluate
@@ -1411,10 +1424,18 @@ func evaluateCompletedBatches(skyhook SkyhookNodes, previousNodeStatus map[strin
 		// evaluate any residual progress in this same reconcile.
 		if previous, exists := statuses[name]; exists && previous.Matched != len(compartment.GetNodes()) {
 			membershipDelta := len(compartment.GetNodes()) - previous.Matched
-			compartment.RebaselineBatchCheckpoints(membershipDelta, previousNodeStatus)
+			compartment.RebaselineBatchCheckpoints(membershipDelta, previousNodeStatus, failed)
 		}
 
-		if isComplete, successCount, failureCount := compartment.EvaluateCurrentBatch(); isComplete {
+		// A batch is complete when no node reads in_progress, but a status the operator imposes can
+		// hide a node whose Job is still running. Score the batch once every node's Jobs settle, so
+		// it is never scored without work it admitted.
+		if batchHeldByJobs(compartment, skyhook, jobs) {
+			persistCompartmentStatus(skyhook, compartment)
+			continue
+		}
+
+		if isComplete, successCount, failureCount := compartment.EvaluateCurrentBatch(failed); isComplete {
 			batchSize := successCount + failureCount
 
 			// Preserve the existing blocked-node semantics while membership churn is
@@ -1456,7 +1477,7 @@ func evaluateCompletedBatches(skyhook SkyhookNodes, previousNodeStatus map[strin
 	return batchAdvanced
 }
 
-func IntrospectNode(node wrapper.SkyhookNode, skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtimeRequiredTolerations []corev1.Toleration, logger logr.Logger) bool {
+func IntrospectNode(node wrapper.SkyhookNode, skyhook SkyhookNodes, allSkyhooks []SkyhookNodes, runtimeRequiredTolerations []corev1.Toleration, jobs packageJobs, logger logr.Logger) bool {
 	skyhookStatus := skyhook.Status()
 
 	nodeStatus := node.Status()
@@ -1492,6 +1513,10 @@ func IntrospectNode(node wrapper.SkyhookNode, skyhook SkyhookNodes, allSkyhooks 
 	if isSkyhookControlledNodeStatus(nodeStatus) {
 		if node.IsComplete() {
 			node.SetStatus(v1alpha1.StatusComplete)
+		} else if hasFailedPackage(node, skyhook, jobs) {
+			// The Job controller marks a node erroring only when the failure happens, so nothing
+			// else would restore one that the imposed status hid.
+			node.SetStatus(v1alpha1.StatusErroring)
 		} else {
 			// In normal operation, all nodes are in at least the default compartment
 			// If compartments exist, node is waiting for its batch; otherwise Unknown (error state)
@@ -1535,6 +1560,101 @@ func isSkyhookControlledNodeStatus(status v1alpha1.Status) bool {
 		status == v1alpha1.StatusPaused ||
 		status == v1alpha1.StatusWaiting ||
 		status == v1alpha1.StatusBlocked
+}
+
+// jobOutcome is what the Job for a package stage on a node says about that stage's entry.
+type jobOutcome uint8
+
+const (
+	// jobInFlight is a Job whose outcome the Job controller has yet to record: one still running
+	// or suspended by a pause, one at a fresh FailureTarget, or one that has finished but is not
+	// processed yet. An erroring entry may still end in success.
+	jobInFlight jobOutcome = iota + 1
+	// jobSucceeded is a Job whose success the Job controller has recorded. It writes the outcome
+	// to the node before it marks the Job, so an entry that still reads otherwise is an older read
+	// of the node than the read of the Job.
+	jobSucceeded
+)
+
+// packageJobKey names a package stage by its Job's package label (name-version) and stage. A
+// Job's name is derived from the NodeWright, package, version, stage and node, so each node has
+// at most one Job per key.
+type packageJobKey struct {
+	pkg   string
+	stage v1alpha1.Stage
+}
+
+// packageJobs holds, per node name, the outcome of each package stage's Job that bears on the
+// stage's entry. A failed Job is left out: its failure is the one the erroring entry shows.
+type packageJobs map[string]map[packageJobKey]jobOutcome
+
+func (p packageJobs) add(nodeName, packageLabel string, stage v1alpha1.Stage, outcome jobOutcome) {
+	if p[nodeName] == nil {
+		p[nodeName] = make(map[packageJobKey]jobOutcome)
+	}
+	p[nodeName][packageJobKey{pkg: packageLabel, stage: stage}] = outcome
+}
+
+// outcome returns what the Job for the package's stage on the node says, or zero if none does.
+func (p packageJobs) outcome(nodeName string, pkg v1alpha1.PackageRef, stage v1alpha1.Stage) jobOutcome {
+	return p[nodeName][packageJobKey{pkg: fmt.Sprintf("%s-%s", pkg.Name, pkg.Version), stage: stage}]
+}
+
+// hasFailedPackage reports whether a package of the NodeWright reads erroring on the node with no
+// Job for that stage saying otherwise. The pod watch records erroring for each failed attempt
+// while the Job retries, so an erroring entry with a Job in flight may still end in success, and
+// one whose Job's success is recorded is a read of the node from before that success.
+func hasFailedPackage(node wrapper.SkyhookNode, skyhook SkyhookNodes, jobs packageJobs) bool {
+	for _, pkg := range skyhook.GetSkyhook().Spec.Packages {
+		status, found := node.PackageStatus(pkg.GetUniqueName())
+		if found && status.State == v1alpha1.StateErroring && jobs.outcome(node.GetNode().Name, pkg.PackageRef, status.Stage) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// batchHeldByJobs reports whether a node that holds a slot in the batch has a Job the batch must
+// wait for: one in flight, or one whose recorded success the node's package entry does not show
+// yet. Either can hide behind a status the operator imposes, which IsBatchComplete does not look
+// past. A node that holds no slot does not hold the batch: new batches start without it, so
+// waiting for its Job would merge them into one score, or score none if the Job never settles.
+func batchHeldByJobs(compartment *wrapper.Compartment, skyhook SkyhookNodes, jobs packageJobs) bool {
+	for _, node := range compartment.GetNodes() {
+		name := node.GetNode().Name
+		// An ignored or untolerated node reads blocked, and selection gives it no slot, though it
+		// keeps its NodePriority entry and its active package entry, so HoldsBatchSlot alone would
+		// still count it.
+		if len(jobs[name]) == 0 || !wrapper.HoldsBatchSlot(node) || node.Status() == v1alpha1.StatusBlocked {
+			continue
+		}
+		for _, outcome := range jobs[name] {
+			if outcome == jobInFlight {
+				return true
+			}
+		}
+		for _, pkg := range skyhook.GetSkyhook().Spec.Packages {
+			status, found := node.PackageStatus(pkg.GetUniqueName())
+			if found && (status.State == v1alpha1.StateErroring || status.State == v1alpha1.StateInProgress) &&
+				jobs.outcome(name, pkg.PackageRef, status.Stage) == jobSucceeded {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// batchFailure counts a node as failed for its batch when it reads erroring, or when a status the
+// operator imposes hides a package that failed for good. The node then stays counted while it is
+// paused, disabled, blocked or waiting, so the erroring status IntrospectNode restores afterwards
+// is not scored again as a new failed batch. A failure that happens while the node is hidden is
+// counted once, as soon as no Job is retrying it.
+func batchFailure(skyhook SkyhookNodes, jobs packageJobs) wrapper.NodeFailed {
+	return func(node wrapper.SkyhookNode) bool {
+		status := node.Status()
+		return status == v1alpha1.StatusErroring ||
+			(isSkyhookControlledNodeStatus(status) && hasFailedPackage(node, skyhook, jobs))
+	}
 }
 
 func UpdateSkyhookPauseStatus(skyhook SkyhookNodes, logger logr.Logger) bool {

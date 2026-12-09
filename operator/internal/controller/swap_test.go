@@ -43,10 +43,11 @@ import (
 
 var _ = Describe("Jobs execution swap", func() {
 	const (
-		skyhookName = "gpu-init"
-		nodeName    = "worker-1"
-		namespace   = "skyhook"
-		image       = "ghcr.io/nvidia/skyhook-packages/tuning:1.0.0"
+		skyhookName   = "gpu-init"
+		nodeWrightUID = "gpu-init-uid"
+		nodeName      = "worker-1"
+		namespace     = "skyhook"
+		image         = "ghcr.io/nvidia/skyhook-packages/tuning:1.0.0"
 	)
 	pkg := &v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "tuning", Version: "1.0.0"}, Image: image}
 
@@ -103,7 +104,12 @@ var _ = Describe("Jobs execution swap", func() {
 					nameLabel:    skyhookName,
 					packageLabel: "tuning-1.0.0",
 					nodeLabel:    nodeName,
+					stageLabel:   string(stage),
 				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1alpha1.GroupVersion.String(), Kind: "NodeWright", Name: skyhookName,
+					UID: nodeWrightUID, Controller: ptr(true),
+				}},
 			},
 			Spec:   batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{NodeName: nodeName}}},
 			Status: batchv1.JobStatus{Conditions: conditions},
@@ -457,6 +463,271 @@ var _ = Describe("Jobs execution swap", func() {
 			Entry("finished", "1.0.0", stageJob(v1alpha1.StageApply, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}), map[string]bool{}),
 			Entry("for a version the spec has moved past", "2.0.0", stageJob(v1alpha1.StageApply), map[string]bool{}),
 		)
+	})
+
+	Describe("listPackageJobs", func() {
+		suspended := func() *batchv1.Job {
+			job := stageJob(v1alpha1.StageApply)
+			job.Spec.Suspend = ptr(true)
+			return job
+		}
+		processed := func(job *batchv1.Job) *batchv1.Job {
+			job.Annotations = map[string]string{annotationStateRecorded: annotationValueTrue}
+			return job
+		}
+		ownedBy := func(uid types.UID, job *batchv1.Job) *batchv1.Job {
+			job.OwnerReferences[0].UID = uid
+			return job
+		}
+		notControlled := func(job *batchv1.Job) *batchv1.Job {
+			job.OwnerReferences[0].Controller = nil
+			return job
+		}
+		complete := batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}
+		failed := batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}
+		// failingSince is a FailureTarget reached the given time ago: a fresh one is still resolving,
+		// and one past failureTargetGrace is the unreachable-node case that never goes terminal.
+		failingSince := func(ago time.Duration) batchv1.JobCondition {
+			return batchv1.JobCondition{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-ago))}
+		}
+		fresh, stale := failingSince(time.Minute), failingSince(failureTargetGrace+time.Minute)
+		apply := func(outcome jobOutcome) packageJobs {
+			return packageJobs{nodeName: {{pkg: "tuning-1.0.0", stage: v1alpha1.StageApply}: outcome}}
+		}
+
+		DescribeTable("records the stage's Job while its outcome bears on the entry",
+			func(job *batchv1.Job, want packageJobs) {
+				r, _ := newReconciler(job)
+				jobs, err := r.listPackageJobs(ctx, wrapper.NewSkyhookWrapper(&v1alpha1.NodeWright{
+					ObjectMeta: metav1.ObjectMeta{Name: skyhookName, UID: nodeWrightUID},
+				}))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(jobs).To(Equal(want))
+			},
+			Entry("running", stageJob(v1alpha1.StageApply), apply(jobInFlight)),
+			Entry("suspended by a pause", suspended(), apply(jobInFlight)),
+			// The Job controller has not written the outcome to the entry yet, so it may still read
+			// erroring from an earlier attempt.
+			Entry("complete, not processed yet", stageJob(v1alpha1.StageApply, complete), apply(jobInFlight)),
+			Entry("failed, not processed yet", stageJob(v1alpha1.StageApply, failed), apply(jobInFlight)),
+			// The success is on the node by now, even if a read of the node from before it is not.
+			Entry("complete and processed", processed(stageJob(v1alpha1.StageApply, complete)), apply(jobSucceeded)),
+			Entry("failed and processed", processed(stageJob(v1alpha1.StageApply, failed)), packageJobs{}),
+			// The Job controller has yet to record a fresh FailureTarget, so the batch waits for it.
+			Entry("at a fresh FailureTarget", stageJob(v1alpha1.StageApply, fresh), apply(jobInFlight)),
+			Entry("failed at a fresh FailureTarget, not processed yet", stageJob(v1alpha1.StageApply, fresh, failed), apply(jobInFlight)),
+			// A stale FailureTarget never goes terminal, so the entry's failure is its outcome.
+			Entry("at a FailureTarget past the grace window", stageJob(v1alpha1.StageApply, stale), packageJobs{}),
+			Entry("failed at a FailureTarget past the grace window, not processed yet", stageJob(v1alpha1.StageApply, stale, failed), packageJobs{}),
+			Entry("controlled by an earlier NodeWright of the same name", ownedBy("earlier-uid", stageJob(v1alpha1.StageApply)), packageJobs{}),
+			Entry("owned without being controlled", notControlled(stageJob(v1alpha1.StageApply)), packageJobs{}),
+		)
+	})
+
+	Describe("introspectSkyhook once a pause ends", func() {
+		// statusAfterResume introspects a node the NodeWright had paused after the package's apply
+		// failed an attempt, with the given Jobs in the cluster, and returns the node's status.
+		statusAfterResume := func(jobs ...client.Object) v1alpha1.Status {
+			GinkgoHelper()
+			node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}
+			seeded, err := wrapper.NewSkyhookNodeOnly(&node, skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(seeded.Upsert(pkg.PackageRef, image, v1alpha1.StateErroring, v1alpha1.StageApply, 1, "")).To(Succeed())
+			seeded.SetStatus(v1alpha1.StatusPaused)
+			scr := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: skyhookName, UID: nodeWrightUID, Generation: 1},
+				Spec:       v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{pkg.Name: *pkg}},
+			}
+			r, _ := newReconciler(append([]client.Object{&node, scr}, jobs...)...)
+			state, err := BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*scr}}, &corev1.NodeList{Items: []corev1.Node{node}}, &v1alpha1.DeploymentPolicyList{})
+			Expect(err).ToNot(HaveOccurred())
+
+			_, err = r.introspectSkyhook(ctx, state, state.skyhooks[0])
+			Expect(err).ToNot(HaveOccurred())
+			_, introspected := state.skyhooks[0].GetNode(nodeName)
+			return introspected.Status()
+		}
+
+		It("sets the node erroring once the Job's failure is recorded", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{Type: batchv1.JobFailed, Status: corev1.ConditionTrue})
+			job.Annotations = map[string]string{annotationStateRecorded: annotationValueTrue}
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("sets the node erroring once the failed Job is gone", func() {
+			Expect(statusAfterResume()).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("sets the node waiting while the Job the pause suspended still has retries", func() {
+			job := stageJob(v1alpha1.StageApply)
+			job.Spec.Suspend = ptr(true)
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("sets the node waiting when its read predates the success the Job controller recorded", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue})
+			job.Annotations = map[string]string{annotationStateRecorded: annotationValueTrue}
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("sets the node erroring when only an earlier NodeWright's Job of the same name is running", func() {
+			job := stageJob(v1alpha1.StageApply)
+			job.OwnerReferences[0].UID = "earlier-uid"
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusErroring))
+		})
+
+		It("sets the node waiting while the Job's FailureTarget is fresh", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{
+				Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now(),
+			})
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusWaiting))
+		})
+
+		It("sets the node erroring once the Job's FailureTarget is past the grace window", func() {
+			job := stageJob(v1alpha1.StageApply, batchv1.JobCondition{
+				Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-failureTargetGrace - time.Minute)),
+			})
+			Expect(statusAfterResume(job)).To(Equal(v1alpha1.StatusErroring))
+		})
+	})
+
+	Describe("recovering a compartment that a failure hidden from it stopped", func() {
+		// worker-1's apply failed for good while the NodeWright was paused, and its Job is gone, as
+		// after a spec edit while paused: the entry reads erroring with no Job. Once the pause ended
+		// it read erroring, and its batch, scored with worker-2's success, stopped the compartment at
+		// failureThreshold. worker-3 has not run. Each pass rebuilds the state from the cluster, as
+		// Reconcile does.
+		const policyName = "fixed"
+		stopped := func(failureThreshold int) (*SkyhookReconciler, client.WithWatch) {
+			GinkgoHelper()
+			nodes := []*corev1.Node{
+				{ObjectMeta: metav1.ObjectMeta{Name: nodeName}},
+				{ObjectMeta: metav1.ObjectMeta{Name: "worker-2"}},
+				{ObjectMeta: metav1.ObjectMeta{Name: "worker-3"}},
+			}
+			failed, err := wrapper.NewSkyhookNodeOnly(nodes[0], skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(failed.Upsert(pkg.PackageRef, image, v1alpha1.StateErroring, v1alpha1.StageApply, 3, "")).To(Succeed())
+			failed.SetStatus(v1alpha1.StatusErroring)
+			done, err := wrapper.NewSkyhookNodeOnly(nodes[1], skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(done.Upsert(pkg.PackageRef, image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+			done.SetStatus(v1alpha1.StatusComplete)
+
+			scr := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: skyhookName, UID: nodeWrightUID, Generation: 1},
+				Spec:       v1alpha1.NodeWrightSpec{DeploymentPolicy: policyName, Packages: v1alpha1.Packages{pkg.Name: *pkg}},
+				Status: v1alpha1.NodeWrightStatus{
+					Status:       v1alpha1.StatusErroring,
+					NodePriority: map[string]metav1.Time{nodeName: metav1.Now()},
+					CompartmentStatuses: map[string]v1alpha1.CompartmentStatus{
+						v1alpha1.DefaultCompartmentName: {Matched: 3, BatchState: &v1alpha1.BatchProcessingState{
+							CurrentBatch: 2, CompletedNodes: 1, FailedNodes: 1, ConsecutiveFailures: failureThreshold,
+							LastBatchSize: 2, LastBatchFailed: true, ShouldStop: true,
+						}},
+					},
+				},
+			}
+			policy := &v1alpha1.DeploymentPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: policyName},
+				Spec: v1alpha1.DeploymentPolicySpec{Default: v1alpha1.PolicyDefault{
+					Budget: v1alpha1.DeploymentBudget{Count: ptr(3)},
+					Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{
+						InitialBatch: ptr(2), BatchThreshold: ptr(100),
+						FailureThreshold: ptr(failureThreshold), SafetyLimit: ptr(100),
+					}},
+				}},
+			}
+			return newReconciler(nodes[0], nodes[1], nodes[2], scr, policy)
+		}
+
+		// pass reconciles once, as Reconcile does: introspect and save, then run the packages.
+		pass := func(r *SkyhookReconciler, c client.Client) {
+			GinkgoHelper()
+			var nodes corev1.NodeList
+			Expect(c.List(ctx, &nodes)).To(Succeed())
+			var nodeWrights v1alpha1.NodeWrightList
+			Expect(c.List(ctx, &nodeWrights)).To(Succeed())
+			var policies v1alpha1.DeploymentPolicyList
+			Expect(c.List(ctx, &policies)).To(Succeed())
+			state, err := BuildState(&nodeWrights, &nodes, &policies)
+			Expect(err).ToNot(HaveOccurred())
+			_, err = r.introspectAndPersistSkyhook(ctx, state, state.skyhooks[0])
+			Expect(err).ToNot(HaveOccurred())
+			_, err = r.RunSkyhookPackages(ctx, state, NewNodePicker(GinkgoLogr, nil), state.skyhooks[0])
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		// resetBatchState writes what kubectl nodewright deployment-policy reset writes.
+		resetBatchState := func(c client.Client) {
+			GinkgoHelper()
+			var nodeWright v1alpha1.NodeWright
+			Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, &nodeWright)).To(Succeed())
+			nodeWright.ResetCompartmentBatchStates()
+			Expect(c.Status().Update(ctx, &nodeWright)).To(Succeed())
+		}
+
+		// resetNode removes what kubectl nodewright node reset removes from worker-1.
+		resetNode := func(c client.Client) {
+			GinkgoHelper()
+			var node corev1.Node
+			Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, &node)).To(Succeed())
+			for _, key := range []string{"nodeState_", "status_", "drainStart_", "version_", "autoTaint_"} {
+				delete(node.Annotations, v1alpha1.METADATA_PREFIX+"/"+key+skyhookName)
+			}
+			delete(node.Labels, v1alpha1.METADATA_PREFIX+"/status_"+skyhookName)
+			Expect(c.Update(ctx, &node)).To(Succeed())
+		}
+
+		applyJobsOnFailedNode := func(c client.Client) []batchv1.Job {
+			GinkgoHelper()
+			var jobs batchv1.JobList
+			Expect(c.List(ctx, &jobs, client.InNamespace(namespace), client.MatchingLabels{nodeLabel: nodeName})).To(Succeed())
+			var apply []batchv1.Job
+			for _, job := range jobs.Items {
+				if job.Labels[stageLabel] == string(v1alpha1.StageApply) {
+					apply = append(apply, job)
+				}
+			}
+			return apply
+		}
+
+		shouldStop := func(c client.Client) bool {
+			GinkgoHelper()
+			var nodeWright v1alpha1.NodeWright
+			Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, &nodeWright)).To(Succeed())
+			return nodeWright.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState.ShouldStop
+		}
+
+		It("runs the failed stage again with a fresh Job after a batch reset, when another failed batch stays under failureThreshold", func() {
+			r, c := stopped(2)
+			pass(r, c)
+			Expect(applyJobsOnFailedNode(c)).To(BeEmpty(), "the stopped compartment starts nothing")
+
+			resetBatchState(c)
+			pass(r, c)
+			Expect(shouldStop(c)).To(BeFalse(), "the reset scores the failure again as the first batch, one under the threshold")
+			Expect(applyJobsOnFailedNode(c)).To(HaveLen(1))
+		})
+
+		It("stops again after a batch reset alone when that failed batch reaches failureThreshold", func() {
+			r, c := stopped(1)
+			resetBatchState(c)
+			pass(r, c)
+			Expect(shouldStop(c)).To(BeTrue())
+			Expect(applyJobsOnFailedNode(c)).To(BeEmpty())
+		})
+
+		It("runs the node's packages again after a node reset and then a batch reset", func() {
+			r, c := stopped(1)
+			resetNode(c)
+			resetBatchState(c)
+			pass(r, c)
+			Expect(shouldStop(c)).To(BeFalse())
+			Expect(applyJobsOnFailedNode(c)).To(HaveLen(1))
+		})
 	})
 
 	Describe("pod watch", func() {
@@ -1475,6 +1746,43 @@ var _ = Describe("Jobs execution swap", func() {
 				v1alpha1.StageApply, v1alpha1.StateInProgress, v1alpha1.StageApply, v1alpha1.StateInProgress, false),
 			Entry("deletes it when the live entry matches at an earlier stage that leads into this one",
 				v1alpha1.StageUninstall, v1alpha1.StateComplete, v1alpha1.StageUninstall, v1alpha1.StateComplete, false),
+		)
+
+		// ValidateRunningPackages deletes a processed finished Job whose stage this pass's Node does
+		// not show done. A pass whose Node predates the recorded success must not, or a later pass
+		// whose Node is still that old reads the erroring entry with no Job beside it as a failure.
+		DescribeTable("ValidateRunningPackages, for a processed Complete Job, against the live Node",
+			func(passState, liveState v1alpha1.State, kept bool) {
+				pass, scr := nodeWithEntry(passState, v1alpha1.StageApply)
+				live, _ := nodeWithEntry(liveState, v1alpha1.StageApply)
+				existing := createJobFromPackage(validOpts(), pkg, wrapper.NewSkyhookWrapper(scr), nodeName, v1alpha1.StageApply)
+				existing.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+				existing.Annotations[annotationStateRecorded] = annotationValueTrue
+				// The operator stamps the package on every Job it creates; validation reads it back.
+				Expect(SetPackages(existing, scr, image, v1alpha1.StageApply, pkg)).To(Succeed())
+
+				r, c := newReconciler(pass.DeepCopy(), scr, existing)
+				r.uncached = newFakeClientBuilder().WithScheme(c.Scheme()).WithObjects(live).Build()
+				state, err := BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*scr}},
+					&corev1.NodeList{Items: []corev1.Node{*pass}}, &v1alpha1.DeploymentPolicyList{})
+				Expect(err).ToNot(HaveOccurred())
+				_, err = r.ValidateRunningPackages(ctx, state.skyhooks[0], nil)
+				Expect(err).ToNot(HaveOccurred())
+
+				var got batchv1.Job
+				err = c.Get(ctx, client.ObjectKeyFromObject(existing), &got)
+				if kept {
+					Expect(err).ToNot(HaveOccurred())
+					Expect(got.DeletionTimestamp).To(BeNil())
+				} else {
+					Expect(apierrors.IsNotFound(err) || err == nil && got.DeletionTimestamp != nil).To(BeTrue())
+				}
+			},
+			Entry("keeps it when the live entry shows the success this pass's erroring entry predates",
+				v1alpha1.StateErroring, v1alpha1.StateComplete, true),
+			// A completion clobbered back to this stage still heals: the stage runs again.
+			Entry("deletes it when the live entry also waits on this stage",
+				v1alpha1.StateInProgress, v1alpha1.StateInProgress, false),
 		)
 	})
 
