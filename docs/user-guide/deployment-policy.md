@@ -493,9 +493,9 @@ You can recognize it by a compartment whose `batchState` shows `lastBatchFailed:
 kubectl get nodewright <name> -o json | jq '.status.compartmentStatuses'
 ```
 
-### Node stuck `erroring` after a failed attempt succeeded on retry (operator v0.19.0 and earlier)
+### Node stuck `erroring` after a failed attempt succeeded on retry (operator v0.19.x and earlier)
 
-A package stage fails an attempt and then succeeds on retry, but the node status stays `erroring` and the compartment's rollout is stopped. The most common case is a native `interrupt: {type: reboot}`: the host reboots and returns `Ready` with the package at `stage: interrupt, state: complete`, but post-interrupt never runs and the node stays cordoned, because the shutdown ended the interrupt container and the operator recorded that as a failure ([#633](https://github.com/NVIDIA/nodewright/issues/633)). Operators after v0.19.0 mark a node `erroring` only when a stage actually fails, not on an attempt that is retried, but a node that is already stuck stays stuck until you recover it.
+A package stage fails an attempt and then succeeds on retry, but the node status stays `erroring` and the compartment's rollout is stopped. The most common case is a native `interrupt: {type: reboot}`: the host reboots and returns `Ready` with the package at `stage: interrupt, state: complete`, but post-interrupt never runs and the node stays cordoned, because the shutdown ended the interrupt container and the operator recorded that as a failure ([#633](https://github.com/NVIDIA/nodewright/issues/633)). Operators v0.20.0 and later mark a node `erroring` only when a stage actually fails, not on an attempt that is retried, but a node that is already stuck stays stuck until you recover it.
 
 Recover the nodes and the stopped batch with one command. Preview it first:
 
