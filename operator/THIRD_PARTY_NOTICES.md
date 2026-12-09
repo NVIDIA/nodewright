@@ -9,7 +9,7 @@
 | `github.com/antlr4-go/antlr/v4` | BSD-3-Clause | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/antlr4-go/antlr/v4/LICENSE |
 | `github.com/beorn7/perks/quantile` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/beorn7/perks/LICENSE |
 | `github.com/blang/semver/v4` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/blang/semver/v4/LICENSE |
-| `github.com/cenkalti/backoff/v5` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v5/LICENSE |
+| `github.com/cenkalti/backoff/v7` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v7/LICENSE |
 | `github.com/cespare/xxhash/v2` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cespare/xxhash/v2/LICENSE.txt |
 | `github.com/davecgh/go-spew/spew` | ISC | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/davecgh/go-spew/LICENSE |
 | `github.com/emicklei/go-restful/v3` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/emicklei/go-restful/v3/LICENSE |
@@ -484,10 +484,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### github.com/cenkalti/backoff/v5
+### github.com/cenkalti/backoff/v7
 
 * License: MIT
-* Source: https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v5/LICENSE
+* Source: https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v7/LICENSE
 
 #### LICENSE
 
