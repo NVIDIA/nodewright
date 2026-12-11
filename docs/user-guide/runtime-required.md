@@ -6,9 +6,10 @@ Runtime required is a special mode that packages can be run in. This mode is for
 
 ## Pre-requisites
 
-1. The node MUST carry the runtime-required taint. There are two ways to get there, and only the first requires the node to join already tainted:
+1. The node MUST carry the runtime-required taint. There are three ways to get there, and only the first requires the node to join already tainted:
     1. **Pre-taint at provisioning (recommended).** The node joins the cluster already carrying the taint, via the kubelet `--register-with-taints` flag or your provisioner. Nothing can schedule on the node before the taint exists.
     1. **`autoTaintNewNodes: true` (fallback).** The operator applies the taint itself to new nodes matching the NodeWright's selector, so the node does **not** have to join with it. Use this when you cannot control tainting at provisioning time, and note the race window described in [Auto-tainting new nodes](#auto-tainting-new-nodes).
+    1. **`autoTaintNewNodes: true` with the chart's taint at registration.** On Kubernetes 1.36 or newer, the kube-apiserver applies the same taint as a matching node registers, so the window above is closed for nodes whose NodeWright selector matches the labels they register with. See [Tainting at registration](#tainting-at-registration).
 1. The operator MUST recognise that taint. It recognises two:
     1. the taint set as the chart value `controllerManager.manager.env.runtimeRequiredTaint`, which defaults to `nodewright.nvidia.com=runtime-required:NoSchedule`. Its key must have no DNS prefix and be at most 53 characters, because the operator names the `nodewright.nvidia.com/autoTaint_<key>` marker after it. The chart's `values.schema.json` rejects a key that breaks this rule, or a malformed value or effect, when `helm install` or `helm upgrade` renders the chart, before the running operator is touched; an operator configured outside the chart refuses to start instead.
     1. for the deprecation window only, the legacy `skyhook.nvidia.com=runtime-required:NoSchedule` taint, whatever the chart value is
@@ -62,7 +63,7 @@ before the nodes that it targets are considered available for general use.
 
 **Recommended:** The preferred approach is to taint nodes as they are added to the cluster (e.g., via your infrastructure provisioner or node bootstrap configuration). Pre-tainting eliminates any race condition between a node becoming schedulable and the operator applying the taint.
 
-If you cannot control node tainting at provisioning time, `autoTaintNewNodes` provides a fallback. Note that there is a small window between when a node joins the cluster and when the operator's reconcile loop applies the taint, during which workloads could theoretically be scheduled on the node.
+If you cannot control node tainting at provisioning time, `autoTaintNewNodes` provides a fallback. Note that there is a small window between when a node joins the cluster and when the operator's reconcile loop applies the taint, during which workloads could theoretically be scheduled on the node. On Kubernetes 1.36 or newer the chart can close that window; see [Tainting at registration](#tainting-at-registration).
 
 To enable, set `autoTaintNewNodes: true` alongside `runtimeRequired: true` on the NodeWright CR:
 
@@ -83,6 +84,32 @@ A NodeWright that is being deleted does not auto-taint new nodes, including whil
 A node is considered "new" if it has no NodeWright annotations. This works for both initial cluster setup (day 0) and nodes joining an existing cluster (day 2+). Nodes that have already been processed by NodeWright (and had their taint removed after completion) will not be re-tainted because they retain their NodeWright annotations.
 
 If the operator cannot taint a new node, for example because an admission policy denies the patch, it records a Warning event on the node (reason `AutoTaint`), leaves that node out of reconciliation for every NodeWright, and retries the taint on every later reconcile until it lands. Until then the node is treated as if it had not joined: no NodeWright runs packages on it or counts it in its status, so a NodeWright can report `complete` without it and a `sequencing: all` gate can open without it. The event and the operator log are where the node shows. Every other node carries on, and workloads can still schedule onto the node because it has no taint yet. Once the taint lands, the node is handled like any other new node.
+
+### Tainting at registration
+
+`autoTaintNewNodes` taints a node on the operator's next reconcile after it joins. On Kubernetes 1.36 or newer, a cluster that cannot pre-taint its nodes can have the kube-apiserver apply the taint as the node registers instead, so the node never exists without it. Enable it in the chart:
+
+```yaml
+runtimeRequired:
+  taintAtRegistration:
+    enabled: true
+```
+
+The chart then installs a `MutatingAdmissionPolicy` and its binding, which act on every Node CREATE. The operator is not involved, so a node registers the same way whether or not the operator is running. For each NodeWright, the policy applies the rule above: `runtimeRequired` and `autoTaintNewNodes` set, the NodeWright not being deleted, the node matching its node selector, no recognised runtime-required taint and no `nodewright.nvidia.com/*` annotations. It is narrower in two places, both so that it never writes a taint nothing will remove: the NodeWright must carry the operator's finalizer, and a selector is not matched on a label being absent (see below). A matching node is created with the configured `runtimeRequiredTaint` and the `nodewright.nvidia.com/autoTaint_<key>` marker, the same two changes the operator makes. Removal on completion, `runtimeRequiredCordonAfter`, reset and reboot then behave exactly as for a node the operator tainted. `autoTaintNewNodes` keeps working alongside it, for the nodes the policy cannot cover:
+
+- **Labels that arrive after registration.** The policy sees only the labels a node registers with: the ones its kubelet sets, such as `kubernetes.io/hostname`, and its `--node-labels`, which is where managed node pools usually put their pool labels. Labels added afterwards, for example by Node Feature Discovery, GPU feature discovery, or an external cloud controller's instance-type and zone labels, do not exist yet. A NodeWright whose selector needs them is matched later, by the operator, with the window. Where the gate matters, select on a label the node registers with, such as its node pool label.
+- **Selectors that match on a label being absent.** A label added after registration can take a node out of a `NotIn` or `DoesNotExist` expression that matched only because the label was missing, for example `node-role.kubernetes.io/control-plane`, which kubeadm adds after the node registers. If no other runtime-required NodeWright selects the node then, nothing removes the taint. So at registration a `NotIn` expression matches only on a label the node registers with, and a NodeWright whose selector has a `DoesNotExist` expression is left to the operator.
+- **A NodeWright the operator has not picked up yet.** The policy acts only for a NodeWright that carries the operator's finalizer, which the operator adds the first time it reconciles it. That finalizer is what removes the taint when the NodeWright is deleted, so a NodeWright created seconds ago gates new nodes through the operator until then.
+- **Nodes already in the cluster**, and label changes: the policy acts only when a Node is created.
+- **Kubernetes 1.35 and older.** `MutatingAdmissionPolicy` is beta and off by default before 1.36, so the chart refuses to install with the option on.
+
+If the policy cannot be evaluated, a node registers untainted and the operator taints it as before (`failurePolicy: Ignore`). The `nodewright_reconcile_auto_taints_total` metric counts every node the operator had to taint: with the policy working, a node that matches as it registers is never counted, so a rising rate means nodes are joining ungated. See [Metrics](../observability/metrics.md).
+
+A node the policy taints is handled exactly like one that joined with `--register-with-taints`, including where nothing removes the taint. The taint comes off when the runtime-required NodeWrights that select the node complete on it, or when the deletion of the last one releases the nodes it saw. So a node keeps the taint, as a pre-tainted node would, if it stops being selected first: a label it registered with changes, or a NodeWright's selector is edited. The same is true of a node that registers while its only NodeWright is being deleted. Remove the taint by hand, for the default key: `kubectl taint node <node> nodewright.nvidia.com:NoSchedule-`.
+
+**Changing `runtimeRequiredTaint` with the policy on.** During an upgrade or rollback, the policy and the operator switch to the new taint at different moments, so the policy can still stamp the old key after the operator stops recognising it. Change it in steps: turn the policy off, change `runtimeRequiredTaint` and handle nodes still carrying the old key as [Taint key rename](#taint-key-rename-skyhooknvidiacom---nodewrightnvidiacom) describes, then turn the policy back on.
+
+`helm uninstall` removes the policy and its binding with the rest of the release.
 
 ### "New" means never touched, and it is one-way
 

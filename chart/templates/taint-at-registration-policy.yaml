@@ -1,0 +1,120 @@
+{{- if dig "taintAtRegistration" "enabled" false (.Values.runtimeRequired | default dict) }}
+{{- $kube := .Capabilities.KubeVersion.Version }}
+{{- /*
+Fail rather than render nothing, as packagePolicy does: an admin who turned the
+gate on must not be left believing new nodes are gated at registration.
+*/ -}}
+{{- if semverCompare "<1.36.0-0" $kube }}
+{{- fail (printf "runtimeRequired.taintAtRegistration.enabled requires Kubernetes 1.36 or newer (MutatingAdmissionPolicy in admissionregistration.k8s.io/v1); found %s. When rendering offline with helm template, pass --kube-version for the target cluster." $kube) }}
+{{- end }}
+{{- /* values.schema.json guarantees key[=value]:effect, with no ':' or '=' inside key or value. */}}
+{{- $taint := .Values.controllerManager.manager.env.runtimeRequiredTaint }}
+{{- $keyValue := regexReplaceAll ":[^:]*$" $taint "" }}
+{{- $effect := regexReplaceAll "^[^:]*:" $taint "" }}
+{{- $key := regexReplaceAll "=.*$" $keyValue "" }}
+{{- $value := "" }}
+{{- if contains "=" $keyValue }}
+{{- $value = regexReplaceAll "^[^=]*=" $keyValue "" }}
+{{- end }}
+{{- $marker := printf "nodewright.nvidia.com/autoTaint_%s" $key }}
+{{- $taintObject := printf "Object.spec.taints{key: %s, effect: %s}" (toJson $key) (toJson $effect) }}
+{{- if $value }}
+{{- $taintObject = printf "Object.spec.taints{key: %s, value: %s, effect: %s}" (toJson $key) (toJson $value) (toJson $effect) }}
+{{- end }}
+{{- $name := printf "%s-taint-at-registration" (include "chart.fullname" .) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+  {{- include "chart.labels" . | nindent 4 }}
+spec:
+  ## Every NodeWright is a param, so each one is evaluated against the node on
+  ## its own, in turn, against the node as the previous one left it.
+  paramKind:
+    apiVersion: nodewright.nvidia.com/v1alpha1
+    kind: NodeWright
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE"]
+      resources: ["nodes"]
+  ## Ignore covers the policy failing to evaluate; the node then joins
+  ## untainted and the operator's reconcile auto-taint catches it, as before.
+  ## It does not cover a mutation that leaves the Node invalid, which the
+  ## apiserver rejects outright, so the new-node and not-already-gated guards
+  ## below must hold.
+  failurePolicy: Ignore
+  reinvocationPolicy: IfNeeded
+  ## The operator's reconcile auto-taint rule, narrowed wherever the taint could
+  ## end up on a node no NodeWright will remove it from: the operator only
+  ## removes it from a node a runtime-required NodeWright selects.
+  matchConditions:
+  - name: opted-in
+    expression: >-
+      !has(params.metadata.deletionTimestamp) &&
+      params.spec.?runtimeRequired.orValue(false) &&
+      params.spec.?autoTaintNewNodes.orValue(false)
+  ## Only a NodeWright the operator has picked up: its finalizer is what removes
+  ## the taint when the NodeWright is deleted, so a taint written for one without
+  ## it could outlive it, if it is deleted before the operator sees it.
+  - name: finalized-by-the-operator
+    expression: >-
+      params.metadata.?finalizers.orValue([]).exists(f, f == "nodewright.nvidia.com/nodewright")
+  ## Also what keeps a second matching NodeWright from adding the taint again:
+  ## the first one's marker makes the node no longer new.
+  - name: new-node
+    expression: >-
+      !object.metadata.?annotations.orValue({}).exists(k, k.startsWith('nodewright.nvidia.com/'))
+  ## A node that registers with the taint already must not get a second one:
+  ## the apiserver rejects a Node whose taints repeat a key and effect.
+  - name: not-already-gated
+    expression: >-
+      !object.spec.?taints.orValue([]).exists(t,
+        (t.key == {{ toJson $key }} && t.effect == {{ toJson $effect }}) ||
+        (t.key == "skyhook.nvidia.com" && t.effect == "NoSchedule"))
+  variables:
+  - name: labels
+    expression: "object.metadata.?labels.orValue({})"
+  ## Narrower than the selector itself on a missing label. A label added after
+  ## registration can take a node out of a NotIn or DoesNotExist expression that
+  ## matched on its absence, leaving a taint no NodeWright removes. So NotIn
+  ## matches only on a label the node registers with, a DoesNotExist expression
+  ## never matches here, and those nodes are left to the reconcile auto-taint.
+  - name: selected
+    expression: >-
+      params.spec.?nodeSelectors.?matchLabels.orValue({}).all(k,
+        k in variables.labels && variables.labels[k] == params.spec.nodeSelectors.matchLabels[k]) &&
+      params.spec.?nodeSelectors.?matchExpressions.orValue([]).all(e,
+        e.operator == "In" ? (e.key in variables.labels && variables.labels[e.key] in e.?values.orValue([])) :
+        e.operator == "NotIn" ? (e.key in variables.labels && !(variables.labels[e.key] in e.?values.orValue([]))) :
+        e.operator == "Exists" ? (e.key in variables.labels) :
+        false)
+  ## A JSON patch, not an apply configuration: spec.taints is an atomic list,
+  ## so an apply would replace it and drop the taints the node registered with.
+  mutations:
+  - patchType: JSONPatch
+    jsonPatch:
+      expression: >-
+        !variables.selected ? [] :
+        (has(object.spec.taints) ?
+          [JSONPatch{op: "add", path: "/spec/taints/-", value: {{ $taintObject }}}] :
+          [JSONPatch{op: "add", path: "/spec/taints", value: [{{ $taintObject }}]}]) +
+        (has(object.metadata.annotations) ?
+          [JSONPatch{op: "add", path: "/metadata/annotations/" + jsonpatch.escapeKey({{ toJson $marker }}), value: "true"}] :
+          [JSONPatch{op: "add", path: "/metadata/annotations", value: { {{- toJson $marker }}: "true"}}])
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+  {{- include "chart.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  ## Every NodeWright, and none is not an error: the policy then does nothing.
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+{{- end }}

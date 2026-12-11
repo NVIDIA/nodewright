@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Deleted by the test and held by this finalizer, so it stays deleting. Created
+# by a script rather than an apply operation: chainsaw's own cleanup of an
+# applied resource would wait on the finalizer and time out.
+apiVersion: nodewright.nvidia.com/v1alpha1
+kind: NodeWright
+metadata:
+  name: tar-deleting
+  finalizers:
+  - e2e.nodewright.nvidia.com/hold
+spec:
+  runtimeRequired: true
+  autoTaintNewNodes: true
+  nodeSelectors:
+    matchLabels:
+      taint-at-registration-deleting: "yes"
