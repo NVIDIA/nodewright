@@ -293,3 +293,15 @@ packagePolicy:
   ##     - {kind: ServiceAccount, namespace: gpu-operator, name: gpu-operator}
   ##     images: ['nvcr\.io/nvidia/gpu-operator/(driver|toolkit)']
   allow: {}
+
+runtimeRequired:
+  ## taintAtRegistration: apply controllerManager.manager.env.runtimeRequiredTaint
+  ## to a new node as it registers, through a MutatingAdmissionPolicy the
+  ## kube-apiserver evaluates, instead of on the operator's next reconcile, so
+  ## nothing can schedule on it in between. Covers the nodes autoTaintNewNodes
+  ## would taint, for NodeWrights with runtimeRequired and autoTaintNewNodes
+  ## set, judged on the labels the node registers with. Off by default, and
+  ## renders nothing while off. Requires Kubernetes 1.36 or newer when enabled.
+  ## See docs/user-guide/runtime-required.md.
+  taintAtRegistration:
+    enabled: false

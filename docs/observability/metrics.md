@@ -66,6 +66,7 @@ The deprecated collectors are then unregistered at startup and `skyhook_*` disap
  * `nodewright_pass_write_errors_total` : Counter of reboot-tracking writes a reconcile pass could not persist. The pass leaves the affected node out, continues for the other nodes, and retries soon. A rising rate means the apiserver is refusing or timing out these writes. Tags:
     * `nodewright_name` : The name of the NodeWright Custom Resource
     * `write` : Which write failed. One of reboot_node_reset, reboot_job_cleanup, reboot_boot_id. The first is the node state reset after a reboot. The second removes the previous boot's Jobs after the reset. The third records the new boot id in the NodeWright status.
+ * `nodewright_reconcile_auto_taints_total` : Counter of new nodes the reconcile pass applied the runtime-required taint to under `autoTaintNewNodes`, because they joined without it. Each one could take workloads until then. With [taint at registration](../user-guide/runtime-required.md#tainting-at-registration) enabled, a node that matched as it registered already has the taint and is never counted, so a rising rate means nodes are joining ungated: they match only on labels added after registration, or the policy is missing or failing. It also counts nodes that joined before the policy was enabled, or that a new NodeWright selects for the first time. No tags.
 
 ## Rollout Metrics (Deployment Policy)
 

@@ -1,0 +1,154 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: helm-taint-at-registration
+spec:
+  ## The policy acts on every Node CREATE in the cluster while it is installed.
+  concurrent: false
+  timeouts:
+    assert: 180s
+    exec: 180s
+  steps:
+  - name: install-with-the-policy
+    try:
+    - script:
+        content: |
+          ../install-helm-chart.sh taint-at-registration
+    - assert:
+        file: assert-scheduled.yaml
+    - assert:
+        file: assert-policy.yaml
+    cleanup:
+    - script:
+        content: |
+          ../uninstall-helm-chart.sh taint-at-registration || true
+
+  - name: registers-nodes-through-the-policy
+    try:
+    - apply:
+        file: nodewrights.yaml
+    ## The policy acts only for a NodeWright that carries the operator's
+    ## finalizer, so wait for the operator to have picked up every one.
+    - script:
+        content: |
+          set -e
+          kubectl apply -f nodewright-deleting.yaml
+          for nw in tar-selects tar-selects-too tar-not-opted-in tar-expressions tar-does-not-exist tar-deleting; do
+            i=0
+            until kubectl get nodewright "$nw" -o jsonpath='{.metadata.finalizers}' | grep -qF 'nodewright.nvidia.com/nodewright'; do
+              i=$((i + 1))
+              [ "$i" -lt 60 ] || { echo "the operator never added its finalizer to $nw"; exit 1; }
+              sleep 2
+            done
+          done
+          kubectl delete nodewright tar-deleting --wait=false
+    ## The policy reads NodeWrights from the apiserver's own cache, so wait
+    ## until it has seen one created after every other change above.
+    - script:
+        content: |
+          set -e
+          kubectl apply -f - <<'NW'
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: tar-probe
+          spec:
+            runtimeRequired: true
+            autoTaintNewNodes: true
+            nodeSelectors:
+              matchLabels:
+                taint-at-registration-probe: "yes"
+          NW
+          . ./register.sh
+          for i in $(seq 1 60); do
+            got=$(register tar-probe '{"taint-at-registration-probe":"yes"}' '{}' '[]')
+            [ "$got" = "NoSchedule|true" ] && exit 0
+            kubectl delete node tar-probe --wait=true >/dev/null
+            sleep 2
+          done
+          echo "the policy never tainted the probe node; last: '$got'"
+          exit 1
+    ## Each case registers a node the way its kubelet would, then compares the
+    ## created object's effects for the configured taint key and its marker
+    ## annotation with the expected "<effects>|<marker>". Reading the create
+    ## response keeps the operator's own reconcile auto-taint out of it.
+    - script:
+        content: |
+          set -e
+          . ./register.sh
+          failed=0
+          while IFS=';' read -r name labels annotations taints want; do
+            if ! got=$(register "tar-$name" "$labels" "$annotations" "$taints" 2>&1); then
+              echo "$name: registration refused: $got"
+              failed=1
+            elif [ "$got" != "$want" ]; then
+              echo "$name: got '$got', want '$want'"
+              failed=1
+            fi
+          done <<'CASES'
+          selected-by-two;{"taint-at-registration-test":"yes"};{};[];NoSchedule|true
+          in-second-value;{"taint-at-registration-test":"maybe"};{};[];NoSchedule|true
+          expressions-match;{"taint-at-registration-expr":"1","taint-at-registration-zone":"good"};{};[];NoSchedule|true
+          registered-with-the-default-key;{"taint-at-registration-test":"yes"};{};[{"key":"nodewright.nvidia.com","value":"runtime-required","effect":"NoSchedule"}];NoSchedule|true
+          registered-with-the-taint;{"taint-at-registration-test":"yes"};{};[{"key":"registration-gate.example.com","value":"pending","effect":"NoSchedule"}];NoSchedule|
+          registered-with-the-legacy-taint;{"taint-at-registration-test":"yes"};{};[{"key":"skyhook.nvidia.com","value":"runtime-required","effect":"NoSchedule"}];|
+          not-selected;{"taint-at-registration-other":"yes"};{};[];|
+          not-new;{"taint-at-registration-test":"yes"};{"nodewright.nvidia.com/status_other":"complete"};[];|
+          not-opted-in;{"taint-at-registration-not-opted-in":"yes"};{};[];|
+          not-in-violated;{"taint-at-registration-expr":"1","taint-at-registration-zone":"bad"};{};[];|
+          not-in-on-a-missing-label;{"taint-at-registration-expr":"1"};{};[];|
+          does-not-exist-left-to-reconcile;{"taint-at-registration-dne":"1"};{};[];|
+          deleting-nodewright;{"taint-at-registration-deleting":"yes"};{};[];|
+          CASES
+          exit $failed
+    cleanup:
+    - script:
+        content: |
+          kubectl get nodes -o name | grep '^node/tar-' | xargs -r kubectl delete --wait=false
+          kubectl patch nodewright tar-deleting --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]' 2>/dev/null || true
+          kubectl delete nodewright tar-deleting tar-probe --ignore-not-found --timeout=120s
+
+  ## A label that arrives after registration is an UPDATE, which the policy does
+  ## not act on; the operator's reconcile auto-taint is what gates that node.
+  - name: leaves-a-late-label-to-the-reconcile-auto-taint
+    try:
+    - script:
+        content: |
+          set -e
+          . ./register.sh
+          got=$(register tar-late-label '{"taint-at-registration-other":"yes"}' '{}' '[]')
+          [ "$got" = "|" ] || { echo "registered with '$got', want it untouched"; exit 1; }
+          got=$(kubectl label node tar-late-label taint-at-registration-test=yes \
+            --as=system:node:tar-late-label --as-group=system:nodes --as-group=system:authenticated \
+            -o jsonpath="{.spec.taints[?(@.key==\"$TAINT_KEY\")].effect}")
+          [ -z "$got" ] || { echo "the label update came back tainted: '$got'"; exit 1; }
+    ## The marker, not the taint: the operator writes both in one patch, and
+    ## these NodeWrights have no packages, so it can remove the taint again as
+    ## complete before the assertion reads the node.
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: tar-late-label
+            annotations:
+              nodewright.nvidia.com/autoTaint_registration-gate.example.com: "true"
+    cleanup:
+    - script:
+        content: |
+          kubectl delete node tar-late-label --ignore-not-found --wait=false
