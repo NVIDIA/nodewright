@@ -9,6 +9,10 @@ For the full commit-level log see CHANGELOG.md.
 
 - **New value `controllerManager.manager.env.nodeMetadataConfigMaps`, `"false"` by default, which turns off the operator's per-node metadata ConfigMaps.** The operator no longer keeps a `<nodewright>-<node>-metadata` ConfigMap per node or mounts one into package pods, and deletes the ones it wrote before, so a package script finds no `${SKYHOOK_DIR}/node-metadata/` directory. Set `"true"` before upgrading if one of your packages reads it. See the operator release notes and [Side-loading](../docs/architecture/lifecycle.md#side-loading-what-a-script-can-actually-see).
 
+### New Features
+
+- **Opt-in taint at registration (`runtimeRequired.taintAtRegistration.enabled`)** ([#901](https://github.com/NVIDIA/nodewright/issues/901)). For clusters that cannot pre-taint nodes, the kube-apiserver applies the runtime-required taint to a new node as it registers, through a MutatingAdmissionPolicy the chart renders, so nothing can schedule on it before the operator's `autoTaintNewNodes` would. It covers nodes whose NodeWright selector matches the labels they register with. Off by default, and an install that leaves it unset renders exactly as before. Enabling it requires Kubernetes 1.36 or newer. The operator's new `nodewright_reconcile_auto_taints_total` metric counts the nodes it still had to taint itself. See [Tainting at registration](../docs/user-guide/runtime-required.md#tainting-at-registration).
+
 ## chart/v0.22.0 - 2026-11-26
 
 ### Upgrade Notes

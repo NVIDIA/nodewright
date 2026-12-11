@@ -63,6 +63,7 @@ Settings | Description | Default |
 | cleanup.jobTimeoutSeconds | Hard deadline for the entire cleanup job during uninstall. The job will be killed if it exceeds this time. | 120 |
 | packagePolicy.enabled | Render an admission policy that restricts which packages, registries and versions may run, and who may add, change or remove them, using the `packagePolicy.deny` and `packagePolicy.allow` values. Requires Kubernetes 1.30 or newer. The chart creates no Roles or bindings for it. See [docs/security/package-policy.md](../docs/security/package-policy.md). | false |
 | packagePolicy.mode | `Deny` refuses violating writes; `Warn` admits them with a warning to the writer; `Audit` admits them and records the violation on the request's audit event, which appears only if the cluster's audit policy logs NodeWright writes, so use `Warn` where you cannot read the audit log. Roll out with `Warn` first. | Deny |
+| runtimeRequired.taintAtRegistration.enabled | Render a MutatingAdmissionPolicy that applies `controllerManager.manager.env.runtimeRequiredTaint` to a new node as it registers, for every NodeWright with `runtimeRequired` and `autoTaintNewNodes` whose selector matches the labels the node registers with, instead of on the operator's next reconcile. Requires Kubernetes 1.36 or newer. See [Tainting at registration](../docs/user-guide/runtime-required.md#tainting-at-registration). | false |
 
 ### NOTES
 

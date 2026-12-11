@@ -1634,3 +1634,185 @@ spec:
           packagePolicy: {enabled: true, allow: {sa: {subjects: [{kind: ServiceAccount, apiGroup: '', namespace: ns, name: s}, {kind: User, apiGroup: rbac.authorization.k8s.io, name: u}], images: ['x']}}}
           CASES
           exit $failed
+
+  ## ── Runtime-required taint at registration ──────────────────────────
+  ## What the policy does to a registering node is tested against a real
+  ## apiserver in helm-taint-at-registration-test; these steps cover rendering
+  ## and values.
+
+  - name: taint-at-registration-disabled-by-default
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          if helm template test-release ${CHART} -n nodewright \
+               -s templates/taint-at-registration-policy.yaml 2>/dev/null; then
+            echo "ERROR: taint-at-registration-policy.yaml rendered while disabled"
+            exit 1
+          fi
+          ## An upgrade with --reuse-values renders with the previous release's
+          ## values, which have no runtimeRequired key: that must render too.
+          printf 'runtimeRequired: null\n' > /tmp/tar-values.yaml
+          helm template test-release ${CHART} -n nodewright -f /tmp/tar-values.yaml >/dev/null
+
+  - name: taint-at-registration-adds-only-the-policy-and-binding
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            | grep '^kind:' | sort > /tmp/tar-off.txt
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            --set runtimeRequired.taintAtRegistration.enabled=true | grep '^kind:' | sort > /tmp/tar-on.txt
+          added=$(comm -13 /tmp/tar-off.txt /tmp/tar-on.txt | tr '\n' ' ')
+          if [ "$added" != "kind: MutatingAdmissionPolicy kind: MutatingAdmissionPolicyBinding " ]; then
+            echo "enabling runtimeRequired.taintAtRegistration added: '$added'"
+            exit 1
+          fi
+
+  - name: taint-at-registration-renders
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        - name: CHAINSAW_BIN
+          value: ($CHAINSAW_BIN)
+        content: |
+          set -e
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            --set runtimeRequired.taintAtRegistration.enabled=true \
+            -s templates/taint-at-registration-policy.yaml > /tmp/rendered.yaml
+          cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+            --resource /tmp/rendered.yaml --file - --no-color --timeout 5s
+          apiVersion: admissionregistration.k8s.io/v1
+          kind: MutatingAdmissionPolicy
+          metadata:
+            name: nodewright-taint-at-registration
+          spec:
+            paramKind:
+              apiVersion: nodewright.nvidia.com/v1alpha1
+              kind: NodeWright
+            matchConstraints:
+              resourceRules:
+              - apiGroups: [""]
+                apiVersions: ["v1"]
+                operations: ["CREATE"]
+                resources: ["nodes"]
+            failurePolicy: Ignore
+            matchConditions:
+            - name: opted-in
+            - name: finalized-by-the-operator
+            - name: new-node
+            - name: not-already-gated
+            mutations:
+            - patchType: JSONPatch
+          EXPECTED
+          ## The policy names the operator's finalizer as a string, so it must be
+          ## exactly the one the operator adds.
+          finalizer=$(sed -n 's/^[[:space:]]*SkyhookFinalizer = "\(.*\)"$/\1/p' \
+            ../../../../operator/internal/controller/nodewright_controller.go)
+          [ -n "$finalizer" ] && grep -qF "f == \"$finalizer\"" /tmp/rendered.yaml || {
+            echo "the policy does not require the operator's finalizer '$finalizer'"
+            exit 1
+          }
+          ## The binding shares the policy's name, so check it textually: chainsaw's
+          ## offline assert picks the first document with the expected name.
+          grep -q '^kind: MutatingAdmissionPolicyBinding$' /tmp/rendered.yaml &&
+            grep -q '^  policyName: nodewright-taint-at-registration$' /tmp/rendered.yaml &&
+            grep -A2 '^  paramRef:$' /tmp/rendered.yaml | grep -q '^    selector: {}$' &&
+            grep -A2 '^  paramRef:$' /tmp/rendered.yaml | grep -q '^    parameterNotFoundAction: Allow$' || {
+              echo "binding missing, or not bound to every NodeWright with Allow"
+              exit 1
+            }
+
+  ## Each case is a runtimeRequiredTaint value, then the taint the policy must
+  ## append, the key and effect it must treat as already gated, and the marker
+  ## it must add. The taint has to follow the chart value, not the default.
+  - name: taint-at-registration-follows-the-runtime-required-taint
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          failed=0
+          while IFS='|' read -r taint appended gated marker; do
+            out=$(helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+              --set runtimeRequired.taintAtRegistration.enabled=true \
+              --set-string controllerManager.manager.env.runtimeRequiredTaint="$taint" \
+              -s templates/taint-at-registration-policy.yaml)
+            for want in "value: $appended}" "value: [$appended]}" "$gated" "jsonpatch.escapeKey(\"$marker\")" "{\"$marker\": \"true\"}"; do
+              if ! printf '%s\n' "$out" | grep -qF -- "$want"; then
+                echo "$taint: rendered without '$want'"
+                failed=1
+              fi
+            done
+            ## The legacy taint stays recognised whatever the chart value is.
+            printf '%s\n' "$out" | grep -qF '(t.key == "skyhook.nvidia.com" && t.effect == "NoSchedule")' || {
+              echo "$taint: the legacy taint is not treated as already gated"
+              failed=1
+            }
+          done <<'CASES'
+          nodewright.nvidia.com=runtime-required:NoSchedule|Object.spec.taints{key: "nodewright.nvidia.com", value: "runtime-required", effect: "NoSchedule"}|(t.key == "nodewright.nvidia.com" && t.effect == "NoSchedule")|nodewright.nvidia.com/autoTaint_nodewright.nvidia.com
+          gate.example.com=pending:PreferNoSchedule|Object.spec.taints{key: "gate.example.com", value: "pending", effect: "PreferNoSchedule"}|(t.key == "gate.example.com" && t.effect == "PreferNoSchedule")|nodewright.nvidia.com/autoTaint_gate.example.com
+          gate:NoExecute|Object.spec.taints{key: "gate", effect: "NoExecute"}|(t.key == "gate" && t.effect == "NoExecute")|nodewright.nvidia.com/autoTaint_gate
+          gate=:NoSchedule|Object.spec.taints{key: "gate", effect: "NoSchedule"}|(t.key == "gate" && t.effect == "NoSchedule")|nodewright.nvidia.com/autoTaint_gate
+          CASES
+          exit $failed
+
+  - name: taint-at-registration-requires-kubernetes-1-36
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          if out=$(helm template test-release ${CHART} -n nodewright --kube-version 1.35.0 \
+              --set runtimeRequired.taintAtRegistration.enabled=true \
+              -s templates/taint-at-registration-policy.yaml 2>&1); then
+            echo "rendered on 1.35, want an error"
+            exit 1
+          fi
+          echo "$out" | grep -q 'runtimeRequired.taintAtRegistration.enabled requires Kubernetes 1.36 or newer' || {
+            echo "unexpected error: $out"
+            exit 1
+          }
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            --set runtimeRequired.taintAtRegistration.enabled=true \
+            -s templates/taint-at-registration-policy.yaml >/dev/null
+          ## The guard runs only when enabled: older clusters install as before.
+          helm template test-release ${CHART} -n nodewright --kube-version 1.27.0 >/dev/null
+
+  - name: reject-invalid-runtime-required
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          failed=0
+          while IFS='|' read -r values want; do
+            printf '%s\n' "$values" > /tmp/tar-case.yaml
+            if out=$(helm template test-release ${CHART} -n nodewright -f /tmp/tar-case.yaml 2>&1 >/dev/null); then
+              echo "accepted, want rejected: $values"
+              failed=1
+            elif ! echo "$out" | grep -qF -- "$want"; then
+              echo "rejected without '$want': $values: $out"
+              failed=1
+            fi
+          done <<'CASES'
+          runtimeRequired: {taintAtRegistration: {enabld: true}}|additional properties 'enabld' not allowed
+          runtimeRequired: {bogus: 1}|additional properties 'bogus' not allowed
+          runtimeRequired: {taintAtRegistration: {enabled: "true"}}|got string, want boolean
+          CASES
+          exit $failed

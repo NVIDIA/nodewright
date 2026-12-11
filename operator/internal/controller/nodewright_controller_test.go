@@ -10043,3 +10043,80 @@ var _ = Describe("per-node metadata ConfigMaps", func() {
 		Expect(metadataConfigMapNames(c)).To(BeEmpty())
 	})
 })
+
+var _ = Describe("nodewright_reconcile_auto_taints_total", func() {
+	nodeLabels := map[string]string{"auto-taint-counter-test": "true"}
+	taint := corev1.Taint{Key: "nodewright.nvidia.com", Value: "runtime-required", Effect: corev1.TaintEffectNoSchedule}
+	marker := v1alpha1.METADATA_PREFIX + "/autoTaint_nodewright.nvidia.com"
+
+	counted := func() float64 {
+		GinkgoHelper()
+		var m dto.Metric
+		Expect(nodewrightReconcileAutoTaints.Write(&m)).To(Succeed())
+		return m.GetCounter().GetValue()
+	}
+
+	It("counts each node the pass taints, and not one tainted before the pass writes, one it cannot taint, or one gone when its patch is retried", func() {
+		node := func(name string) *corev1.Node {
+			return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), Labels: nodeLabels}}
+		}
+		registered := node("tainted-at-registration")
+		registered.Spec.Taints = []corev1.Taint{taint}
+		registered.Annotations = map[string]string{marker: "true"}
+		nw := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: "auto-taint-counter", Generation: 1},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector:      metav1.LabelSelector{MatchLabels: nodeLabels},
+				RuntimeRequired:   true,
+				AutoTaintNewNodes: true,
+			},
+		}
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		base := newFakeClientBuilder().WithScheme(scheme).
+			WithObjects(nw, node("new-a"), node("new-b"), node("raced"), node("denied"), node("vanishing"), registered).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				switch obj.GetName() {
+				case "denied":
+					return errors.New("denied by admission policy")
+				case "vanishing":
+					// Deleted while its patch was in flight: the patch conflicts, and the retry finds no node.
+					Expect(cl.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "vanishing"}})).To(Succeed())
+					return apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, obj.GetName(), errors.New("the object has been modified"))
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), SkyhookOperatorOptions{
+			Namespace:            "nodewright",
+			CopyDirRoot:          "/var/lib/skyhook",
+			AgentLogRoot:         "/var/log/skyhook",
+			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
+			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3",
+			MaxInterval:          10 * time.Minute,
+			JobOperatorOptions:   JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3},
+		})
+		Expect(err).ToNot(HaveOccurred())
+
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		state, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		// "raced" is untainted in the pass's snapshot but carries the taint by the time the pass writes.
+		raced := &corev1.Node{}
+		Expect(base.Get(ctx, types.NamespacedName{Name: "raced"}, raced)).To(Succeed())
+		raced.Spec.Taints = []corev1.Taint{taint}
+		Expect(base.Update(ctx, raced)).To(Succeed())
+
+		before := counted()
+		changed, untainted, err := r.HandleAutoTaint(ctx, state)
+		Expect(err).To(HaveOccurred())
+		Expect(changed).To(BeTrue())
+		Expect(untainted).To(ConsistOf("denied"))
+		Expect(counted() - before).To(Equal(2.0))
+	})
+})
