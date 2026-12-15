@@ -36,6 +36,7 @@ spec:
     - script:
         content: |
           ## clean up from prior runs
+          ## chainsaw-lint: non-gating
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/reap-old-logs-agent-operator || true" ".*" 2
           ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/reap-old-logs-agent-operator || true" ".*" 2
     - script:
@@ -54,20 +55,24 @@ spec:
         file: nodewright.yaml
     - assert:
         file: assert.yaml
+    ## One check per script op, each with continueOnError, so a reaper that keeps the wrong
+    ## count and trims from the wrong end reports both failures rather than only the first.
     - script:
         content: |
-          set -e
           ## 7 seeds plus this attempt's own logs come back down to 5. Counting survivors rather
           ## than naming them keeps this agnostic about which 5: the Python agent ranks by mtime,
           ## where all 7 seeds tie, and the Go agent ranks by the timestamp in the name. ls -rt
           ## lists oldest first, so a failure prints the surviving set rather than just a count.
-          dir=/var/log/skyhook/reap-old-logs-agent-operator/shellscript/1.1.1
-          ../check_node.sh kind-worker "ls -rt $dir/*.log | wc -l" '^5$' 5
+          ../check_node.sh kind-worker "ls -rt /var/log/skyhook/reap-old-logs-agent-operator/shellscript/1.1.1/*.log | wc -l" '^5$' 5
+      continueOnError: true
+    - script:
+        content: |
           ## One attempt writes 4 logs (apply and config, each with its check step) and only the
           ## apply step echoes this, making it the oldest of the four. Finding it in a survivor
           ## pins that the reaper counted from the newest end rather than trimming the wrong
           ## side, which the count alone would pass either way.
-          ../check_node.sh kind-worker "cat $dir/*.log" 'newest' 5
+          ../check_node.sh kind-worker "cat /var/log/skyhook/reap-old-logs-agent-operator/shellscript/1.1.1/*.log" 'newest' 5
+      continueOnError: true
   - finally:
     - delete:
         file: nodewright.yaml

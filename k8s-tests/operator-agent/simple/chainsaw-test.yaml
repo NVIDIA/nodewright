@@ -36,22 +36,36 @@ spec:
     - script:
         content: |
           ## clean up from prior runs
+          ## chainsaw-lint: non-gating
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/simple-agent-operator || true" ".*" 2
           ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/simple-agent-operator || true" ".*" 2
     - apply:
         file: nodewright.yaml
     - assert:
         file: assert.yaml
+    ## One check per script op, each with continueOnError: chainsaw runs script content as
+    ## `sh -c`, so a block of several checks gates only on its last command, and with `set -e`
+    ## it stops at the first failure and hides the others.
     - script:
         content: |
-          ## set -e: chainsaw runs script content as `sh -c`, so without it only the last
-          ## command decides the step and everything above it is decorative.
-          set -e
           ../check_node.sh kind-worker "cat /var/log/skyhook/simple-agent-operator/shellscript/1.1.1/*.log" ".*Hello, world!"
+      continueOnError: true
+    - script:
+        content: |
           ../check_node.sh kind-worker "cat /var/log/skyhook/simple-agent-operator/shellscript/1.1.1/*.log" ".*This is a test"
+      continueOnError: true
+    - script:
+        content: |
           ../check_node.sh kind-worker "ls /var/lib/skyhook/simple-agent-operator/flags" "START"
+      continueOnError: true
+    - script:
+        content: |
           ../check_node.sh kind-worker "ls /var/lib/skyhook/simple-agent-operator/flags/shellscript/1.1.1/" "shellscript_run.sh.*"
+      continueOnError: true
+    - script:
+        content: |
           ../check_node.sh kind-worker "ls /var/lib/skyhook/simple-agent-operator/history" "shellscript.json"
+      continueOnError: true
   - finally:
     - delete:
         file: nodewright.yaml

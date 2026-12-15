@@ -173,6 +173,16 @@ agent-rules-check: ## Fail if a rule in .claude/rules/ is malformed or the .clau
 notices-test: ## Run the unit tests for the notices generator's license completeness gate.
 	@python3 scripts/generate-notices_test.py
 
+##@ Chainsaw tests
+
+.PHONY: chainsaw-script-lint
+chainsaw-script-lint: ## Fail if a chainsaw script block in k8s-tests/operator-agent runs several commands without set -e. Needs PyYAML.
+	@python3 scripts/lint-chainsaw-scripts.py
+
+.PHONY: chainsaw-script-lint-test
+chainsaw-script-lint-test: ## Run the unit tests for the chainsaw script lint. Needs PyYAML.
+	@python3 scripts/lint-chainsaw-scripts_test.py
+
 ##@ Changelog
 
 # Changelogs are generated from git history by scripts/gen-changelog.sh, which

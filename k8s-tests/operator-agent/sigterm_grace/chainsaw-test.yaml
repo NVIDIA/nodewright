@@ -41,6 +41,7 @@ spec:
     - script:
         content: |
           ## clean up from prior runs
+          ## chainsaw-lint: non-gating
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/sigterm-grace-agent-operator || true" ".*" 2
           ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/sigterm-grace-agent-operator || true" ".*" 2
     - apply:
