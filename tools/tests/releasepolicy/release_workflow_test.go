@@ -86,20 +86,31 @@ with no evidence of its own.`, predicate, platformDigestsVar)
 	}
 }
 
-// TestSignatureTargetsTheIndex covers the other side of the split. The index is
-// what a user pulls, so signing a platform manifest instead would leave the
-// pulled artifact unsigned while every check still reported a signature.
-func TestSignatureTargetsTheIndex(t *testing.T) {
+// The index is always signed. Only the CLI opts into additional signatures
+// so clients can also verify its individual platform manifests by digest.
+func TestReleaseSignatureSubjects(t *testing.T) {
 	t.Parallel()
-	signs := signatures(actionOps(loadAction(t, attestActionPath)))
-	if len(signs) != 1 {
-		t.Fatalf("%s runs cosign sign %d time(s), want exactly 1 (the index)", attestActionPath, len(signs))
+	attest := loadAction(t, attestActionPath)
+	verify := loadAction(t, verifyActionPath)
+	if attest.Inputs["sign-platforms"].Default != "false" || verify.Inputs["verify-platform-signatures"].Default != "false" {
+		t.Fatal("platform signatures must remain opt-in for the shared actions")
 	}
-	if signs[0].Subject != indexDigestVar {
-		t.Errorf(`%s step %q signs %s rather than %s.
-The index is what a user pulls, so the signature belongs on it; signing a
-platform manifest leaves the pulled artifact unsigned.
-  %s`, attestActionPath, signs[0].Step, signs[0].Subject, indexDigestVar, signs[0].Command)
+	signs := signatures(actionOps(attest))
+	if len(signs) != 2 || signs[0].Subject != indexDigestVar || signs[1].Subject != platformDigestsVar {
+		t.Fatalf("expected index and optional platform signatures, got %+v", signs)
+	}
+	for _, path := range []string{cliReleasePath, operatorCIPath, agentCIPath, vexReattestPath} {
+		steps := loadWorkflow(t, path).steps()
+		for _, step := range steps.using("./.github/actions/cosign-attest-multiplatform") {
+			if (step.With["sign-platforms"] == "true") != (path == cliReleasePath) {
+				t.Errorf("%s: unexpected platform signing configuration", path)
+			}
+		}
+		for _, step := range steps.using("./.github/actions/cosign-verify-release") {
+			if (step.With["verify-platform-signatures"] == "true") != (path == cliReleasePath) {
+				t.Errorf("%s: unexpected platform verification configuration", path)
+			}
+		}
 	}
 }
 
