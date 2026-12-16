@@ -476,7 +476,7 @@ The operator and agent images are multi-platform: the tag resolves to an index, 
 
 A signature and a provenance statement describe the artifact as a whole, and the index is what a user pulls, so they stay on the index. An SBOM and a VEX document each describe exactly one root filesystem, and the amd64 and arm64 images do not share one, so an SBOM on the index would describe neither child truthfully. This is the same subject policy the signing action documents in `.github/actions/cosign-attest-multiplatform/action.yml`.
 
-The consequence for anyone verifying a release: **the signature does not verify against a platform digest, and the SBOM is not found on the index digest.** Both are expected. Resolve both kinds of digest and point each check at the right one.
+For operator and agent images, **the signature does not verify against a platform digest, and the SBOM is not found on the index digest.** Both are expected. Resolve both kinds of digest and point each check at the right one.
 
 The OpenVEX document may legitimately contain zero statements. An empty `statements` array asserts that the maintainers claim no exceptions to what a scanner reports; it does not assert the image is clean. The reasoning, and why an empty projection is still worth publishing, is in the header of `.github/actions/cosign-attest-multiplatform/action.yml`.
 
@@ -624,11 +624,15 @@ done
 
 #### CLI
 
-The CLI is an index with one single-layer image per platform, for `linux`, `darwin` and `windows` on `amd64` and `arm64`. Each layer is a gzip tar holding only the `kubectl-nodewright` binary, the layout Homebrew uses for its bottles, so scanners and syft read it like any image; each manifest still sets `artifactType: application/vnd.nvidia.nodewright.cli.v1` so catalogs can tell it is the CLI. Its evidence follows the image layout, with each SBOM generated from the platform manifest it is attached to:
+The CLI has one image manifest per platform, covering Linux, macOS and Windows on amd64 and arm64. For annotated releases, the index and every manifest carry `com.nvidia.artifact.type=application/vnd.nvidia.binary.v1` and omit `artifactType`. Each index descriptor and its manifest agree on `com.nvidia.binary.path`, either `nodewright` or `nodewright.exe`. This lets scanners identify a single platform directly by digest.
+
+`make cli-release-build` uses GNU tar (`gtar` on macOS) and the commit timestamp to package each executable once. The OCI layer keeps that tar.gz unchanged. Its descriptor records the compressed archive checksum and file name. The image config records the uncompressed tar digest in `rootfs.diff_ids`. It includes an empty runtime config and a single history entry for the archive so scanners can match the layer to its build step.
+
+Verify the index signature and provenance, then the signature, SBOM and OpenVEX for every platform. Older releases such as `cli/v0.5.1-rc.2` only have an index signature, so omit the per-platform `cosign verify` for those versions.
 
 ```bash
 IMAGE=ghcr.io/nvidia/nodewright/cli
-TAG=latest   # or any CLI release after cli/v0.5.0
+TAG=vX.Y.Z   # Replace with an annotated CLI release
 IDENTITY='^https://github.com/NVIDIA/nodewright/\.github/workflows/cli-release\.yaml@refs/tags/cli/.*$'
 ISSUER='https://token.actions.githubusercontent.com'
 
@@ -647,6 +651,10 @@ cosign verify-attestation \
 for PLATFORM in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
   PLATFORM_DIGEST=$(crane digest --platform "${PLATFORM}" "${IMAGE}@${INDEX}")
 
+  cosign verify \
+    --certificate-identity-regexp "${IDENTITY}" \
+    --certificate-oidc-issuer "${ISSUER}" \
+    "${IMAGE}@${PLATFORM_DIGEST}"
   cosign verify-attestation \
     --certificate-identity-regexp "${IDENTITY}" \
     --certificate-oidc-issuer "${ISSUER}" \
@@ -660,7 +668,7 @@ for PLATFORM in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 
 done
 ```
 
-The release archives on the GitHub Release hold the same binaries but carry no signature of their own; verify the OCI artifact, or compare an archive's binary with the one in its platform's layer. The layer digest is the digest of the gzip tar, not of the binary, so extract it first: `oras pull --platform linux/amd64 "${IMAGE}@${INDEX}" && tar -xzf kubectl-nodewright.tar.gz`, then compare `sha256sum kubectl-nodewright` with the archive's `nodewright`.
+To check a GitHub download against a verified platform, compare `sha256sum` of the downloaded archive with `crane manifest "${IMAGE}@${PLATFORM_DIGEST}" | jq -r '.layers[0].digest'` for that platform. For the older layout the two archives differ, so compare the extracted executables instead.
 
 #### Helm chart
 
@@ -696,7 +704,7 @@ cosign verify-attestation \
 |----------|----------------------------------|----------------------|
 | GHCR operator image | `ghcr.io/nvidia/nodewright/operator@<index-digest>` | `ghcr.io/nvidia/nodewright/operator@<platform-digest>`, per platform |
 | GHCR agent image | `ghcr.io/nvidia/nodewright/agent@<index-digest>` | `ghcr.io/nvidia/nodewright/agent@<platform-digest>`, per platform |
-| GHCR CLI | `ghcr.io/nvidia/nodewright/cli@<index-digest>` | `ghcr.io/nvidia/nodewright/cli@<platform-digest>`, per platform |
+| GHCR CLI (platforms also signed for annotated releases) | `ghcr.io/nvidia/nodewright/cli@<index-digest>` | `ghcr.io/nvidia/nodewright/cli@<platform-digest>`, per platform |
 | GHCR Helm chart | `ghcr.io/nvidia/nodewright/charts/nodewright@<digest>` | same digest; no platforms, and no VEX |
 
 These are the same checks `.github/actions/cosign-verify-release` runs against each release before the workflow finishes.

@@ -603,28 +603,27 @@ cli-release-build: ## Build CLI binaries for all platforms (used by CI release w
 				-o $(CLI_DIST_DIR)/nodewright_$(CLI_VERSION)_$${os}_$${arch}$${ext} cmd/cli/main.go; \
 		done; \
 	done
-	@# Create archives (rename binary to just "nodewright" inside archive)
-	@echo "Creating archives..."
-	@# Keep these as ';'-separated commands. Chaining them with '&&' looks
-	@# equivalent but defeats .SHELLFLAGS=-ec: set -e exempts every command in
-	@# an && list except the last, so a failed cp or a tar that dies on a full
-	@# disk would let the loop run on and the recipe exit 0, publishing a
-	@# release with a missing or truncated archive.
-	@cd $(CLI_DIST_DIR) && for os in linux darwin; do \
+	@$(MAKE) cli-release-archives CLI_VERSION=$(CLI_VERSION)
+
+# The release archive is also the OCI layer. Normalize its headers so a
+# retry of the same build preserves the signed digests. Use GNU tar on macOS.
+CLI_TAR ?= $(shell command -v gtar || command -v tar)
+.PHONY: cli-release-archives
+cli-release-archives:
+	@epoch=$$(git log -1 --format=%ct HEAD); \
+	cd $(CLI_DIST_DIR); \
+	for os in linux darwin windows; do \
+		name=nodewright; ext=""; \
+		if [ "$$os" = windows ]; then name=nodewright.exe; ext=.exe; fi; \
 		for arch in amd64 arm64; do \
-			cp nodewright_$(CLI_VERSION)_$${os}_$${arch} nodewright; \
-			tar -czf nodewright_$(CLI_VERSION)_$${os}_$${arch}.tar.gz nodewright; \
-			rm nodewright; \
+			base=nodewright_$(CLI_VERSION)_$${os}_$${arch}; \
+			cp "$$base$$ext" "$$name"; \
+			$(CLI_TAR) --format=ustar --mtime="@$$epoch" --owner=0 --group=0 --numeric-owner --mode=0755 \
+				-cf - "$$name" | gzip -n -9 > "$$base.tar.gz"; \
+			rm "$$name"; \
 		done; \
-	done
-	@cd $(CLI_DIST_DIR) && for arch in amd64 arm64; do \
-		cp nodewright_$(CLI_VERSION)_windows_$${arch}.exe nodewright.exe; \
-		zip -q nodewright_$(CLI_VERSION)_windows_$${arch}.zip nodewright.exe; \
-		rm nodewright.exe; \
-	done
-	@# Generate checksums
-	@echo "Generating checksums..."
-	@cd $(CLI_DIST_DIR) && shasum -a 256 *.tar.gz *.zip > checksums.txt
+	done; \
+	shasum -a 256 nodewright_$(CLI_VERSION)_*.tar.gz > checksums.txt
 	@echo "Done! Artifacts in $(CLI_DIST_DIR)/"
 
 build-cli-with-coverage: ensure-test-symlinks ## Build CLI binary with coverage instrumentation.
