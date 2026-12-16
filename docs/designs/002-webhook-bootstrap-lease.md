@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted**, 2026-05-22 (#243). Implemented. The design was kept current with the code, most recently in #944, until it was recorded as an ADR on 2026-11-24 and condensed from the [original design](https://github.com/NVIDIA/nodewright/blob/882b699d/docs/designs/webhook-bootstrap-lease.md), which has the implementation notes.
+**Accepted**, 2026-05-22 (#243). Implemented. The design was kept current with the code, most recently in #860, until it was recorded as an ADR on 2026-11-24 and condensed from the [original design](https://github.com/NVIDIA/nodewright/blob/5f21e7f1/docs/designs/webhook-bootstrap-lease.md), which has the implementation notes.
 
 ## Decision summary
 
@@ -46,4 +46,4 @@ Fixing an upgrade from v0.7.x to a release before v0.16.1: neither side knows th
 
 ## References
 
-- #243 (the deadlock and the dedicated lease), #469 (rollback to a release that predates the label), #944 (last revision before recording as an ADR).
+- #243 (the deadlock and the dedicated lease), #469 (rollback to a release that predates the label), #944 and #860 (the last revisions before recording as an ADR).

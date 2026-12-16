@@ -148,6 +148,10 @@ type SkyhookOperatorOptions struct {
 	RuntimeRequiredTaint string        `env:"RUNTIME_REQUIRED_TAINT, default=nodewright.nvidia.com=runtime-required:NoSchedule"`
 	AgentImage           string        `env:"AGENT_IMAGE, default=ghcr.io/nvidia/nodewright/agent:latest"` // TODO: pin a released agent version instead of :latest
 	AgentLogRoot         string        `env:"AGENT_LOG_ROOT, default=/var/log/skyhook"`
+	// NodeMetadataConfigMaps keeps one <nodewright>-<node>-metadata ConfigMap per node and mounts
+	// it into package pods at /skyhook-package/node-metadata. Off, the operator writes and mounts
+	// none, and deletes the ones it wrote before.
+	NodeMetadataConfigMaps bool `env:"NODE_METADATA_CONFIGMAPS, default=false"`
 	// MIGRATION-SHIM: transition-only for the skyhook.nvidia.com -> nodewright.nvidia.com
 	// rename. LegacyCleanupDelay is how long after a Skyhook finishes migrating the
 	// operator keeps its legacy skyhook.nvidia.com node state / pods / ConfigMap labels
@@ -590,8 +594,7 @@ func (r *SkyhookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return ctrl.Result{RequeueAfter: time.Second * 2}, fmt.Errorf("resuming suspended jobs for skyhook %s: %w", skyhook.GetSkyhook().Name, err)
 		}
 
-		changed := IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), logger)
-		if yes, result, err := shouldReturn(r.persistIntrospectedSkyhook(ctx, clusterState, skyhook, changed)); yes {
+		if yes, result, err := shouldReturn(r.introspectAndPersistSkyhook(ctx, clusterState, skyhook)); yes {
 			return result, err
 		}
 
@@ -1062,11 +1065,25 @@ func hasReadyNodesForSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes) (
 	return false, nil
 }
 
-// persistIntrospectedSkyhook reports and saves state after introspection.
+// introspectSkyhook runs IntrospectSkyhook with what the NodeWright's package Jobs say.
+func (r *SkyhookReconciler) introspectSkyhook(ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes) (bool, error) {
+	jobs, err := r.listPackageJobs(ctx, skyhook.GetSkyhook())
+	if err != nil {
+		return false, fmt.Errorf("introspecting node status: %w", err)
+	}
+	return IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), jobs, log.FromContext(ctx)), nil
+}
+
+// introspectAndPersistSkyhook introspects the NodeWright, then reports and saves state.
 // Status-only bookkeeping is persisted without forcing an early requeue.
-func (r *SkyhookReconciler) persistIntrospectedSkyhook(
-	ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes, changed bool,
+func (r *SkyhookReconciler) introspectAndPersistSkyhook(
+	ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes,
 ) (bool, error) {
+	changed, err := r.introspectSkyhook(ctx, clusterState, skyhook)
+	if err != nil {
+		return false, err
+	}
+
 	skyhook.ReportState()
 	if !changed && !skyhook.GetSkyhook().Updated {
 		return false, nil
@@ -1884,7 +1901,10 @@ func (r *SkyhookReconciler) RunSkyhookPackages(ctx context.Context, clusterState
 	// Reconcile (before the pause/disable short-circuit) so paused and
 	// disabled Skyhooks get the same conditions as running ones.
 
-	changed := IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), logger)
+	changed, err := r.introspectSkyhook(ctx, clusterState, skyhook)
+	if err != nil {
+		return nil, err
+	}
 	if !changed && skyhook.IsComplete() {
 		return nil, nil
 	}
@@ -2494,6 +2514,10 @@ func generateSafeName(maxLen int, nameParts ...string) string {
 }
 
 func (r *SkyhookReconciler) UpsertNodeLabelsAnnotationsPackages(ctx context.Context, skyhook *wrapper.Skyhook, node *corev1.Node) error {
+	if !r.opts.NodeMetadataConfigMaps {
+		return nil
+	}
+
 	// No work to do if there is no labels or annotations for node
 	if len(node.Labels) == 0 && len(node.Annotations) == 0 {
 		return nil
@@ -3625,6 +3649,10 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 		return false, nil
 	}
 
+	if !r.opts.NodeMetadataConfigMaps {
+		return r.deleteNodeMetadataConfigMaps(ctx, skyhookName, list.Items)
+	}
+
 	existingCMs := make(map[string]corev1.ConfigMap)
 	for _, cm := range list.Items {
 		existingCMs[cm.Name] = cm
@@ -3638,7 +3666,9 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 	update := false
 	errs := make([]error, 0)
 	for k, v := range existingCMs {
-		if _, ok := shouldExist[k]; !ok {
+		// One already terminating (another controller's finalizer holds it) is not deleted again:
+		// the delete would succeed on every pass and cut each reconcile short.
+		if _, ok := shouldExist[k]; !ok && v.DeletionTimestamp.IsZero() {
 			update = true
 			err := r.Delete(ctx, &v)
 			if err != nil {
@@ -3679,6 +3709,73 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 	}
 
 	return update, utilerrors.NewAggregate(errs)
+}
+
+// deleteNodeMetadataConfigMaps deletes a NodeWright's per-node metadata ConfigMaps once they are
+// turned off, except any that an unfinished Job's pod template still names. Such a Job was built
+// while they were on, and a package pod mounts the volume without optional, so the next pod the Job
+// starts would sit in ContainerCreating until its deadline. They are deleted on a pass after it finishes.
+// A labelled ConfigMap the NodeWright does not control is left alone: it is not the operator's.
+func (r *SkyhookReconciler) deleteNodeMetadataConfigMaps(ctx context.Context, skyhookName string, configMaps []corev1.ConfigMap) (bool, error) {
+	nodewright, err := r.dal.GetSkyhook(ctx, skyhookName)
+	if err != nil {
+		return false, fmt.Errorf("getting nodewright %s for node metadata cleanup: %w", skyhookName, err)
+	}
+	// Already gone: garbage collection removes the ConfigMaps it controlled.
+	if nodewright == nil {
+		return false, nil
+	}
+
+	jobs, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{fmt.Sprintf("%s/name", v1alpha1.METADATA_PREFIX): skyhookName},
+	)
+	if err != nil {
+		return false, fmt.Errorf("listing jobs for nodewright %s: %w", skyhookName, err)
+	}
+	inUse := make(map[string]struct{})
+	if jobs != nil {
+		for i := range jobs.Items {
+			if jobFinished(&jobs.Items[i]) {
+				continue
+			}
+			for _, volume := range jobs.Items[i].Spec.Template.Spec.Volumes {
+				if volume.ConfigMap != nil {
+					inUse[volume.ConfigMap.Name] = struct{}{}
+				}
+			}
+		}
+	}
+
+	deleted := false
+	failed := make([]error, 0)
+	for i := range configMaps {
+		cm := &configMaps[i]
+		// One already terminating is skipped like a held one: deleting it again would succeed on
+		// every pass, and each success cuts the reconcile short for every NodeWright.
+		if _, ok := inUse[cm.Name]; ok || !metav1.IsControlledBy(cm, nodewright) || !cm.DeletionTimestamp.IsZero() {
+			continue
+		}
+		// The UID precondition binds the delete to the ConfigMap checked above: a same-name one
+		// created since the list was read is refused (Conflict) instead of deleted unchecked.
+		err := r.Delete(ctx, cm, client.Preconditions{UID: &cm.UID})
+		switch {
+		case err == nil:
+			deleted = true
+		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+		default:
+			failed = append(failed, fmt.Errorf("deleting node metadata config map [%s]: %w", cm.Name, err))
+		}
+	}
+
+	// Logged rather than returned: an error ends the whole reconcile pass, so a ConfigMap that cannot
+	// be deleted would stall every NodeWright's rollout for a cleanup. The next pass retries.
+	if len(failed) > 0 {
+		log.FromContext(ctx).Error(failed[0], "could not delete node metadata ConfigMaps; retrying on the next pass",
+			"nodewright", skyhookName, "failed", len(failed))
+	}
+
+	return deleted, nil
 }
 
 // JobExists reports whether an unfinished stage Job for this package still runs on the node. A
@@ -3735,12 +3832,50 @@ func (r *SkyhookReconciler) nodesWithUnfinishedJobs(ctx context.Context, skyhook
 	return launched, nil
 }
 
+// listPackageJobs returns, by node, what the NodeWright's package Jobs say about their stages'
+// entries. Only Jobs this NodeWright controls count: one left by an earlier NodeWright of the same
+// name, or made by hand with its labels, says nothing about this one's packages.
+func (r *SkyhookReconciler) listPackageJobs(ctx context.Context, skyhook *wrapper.Skyhook) (packageJobs, error) {
+	list, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{nameLabel: skyhook.Name},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing jobs for nodewright %s: %w", skyhook.Name, err)
+	}
+	jobs := packageJobs{}
+	if list == nil {
+		return jobs, nil
+	}
+	for i := range list.Items {
+		job := &list.Items[i]
+		if owner := metav1.GetControllerOfNoCopy(job); owner == nil || owner.UID != skyhook.UID {
+			continue
+		}
+		nodeName := jobNodeName(job)
+		pkg := job.Labels[fmt.Sprintf("%s/package", v1alpha1.METADATA_PREFIX)]
+		stage := v1alpha1.Stage(job.Labels[fmt.Sprintf("%s/stage", v1alpha1.METADATA_PREFIX)])
+		switch {
+		case jobProcessed(job) && hasJobCondition(job, batchv1.JobComplete):
+			jobs.add(nodeName, pkg, stage, jobSucceeded)
+		case jobProcessed(job) || failureTargetStale(job):
+			// A processed failure is already the node's erroring entry. A Job stuck at FailureTarget
+			// past the grace window is the unreachable-node case: it never goes terminal, so the
+			// failure the entry shows is its outcome. A fresh FailureTarget is still resolving and
+			// stays in flight until the Job controller records it.
+		default:
+			jobs.add(nodeName, pkg, stage, jobInFlight)
+		}
+	}
+	return jobs, nil
+}
+
 // handleExistingJob resolves an AlreadyExists on create against the deterministic Job name. It
 // never records in_progress (the create did not happen this pass): an unfinished Job that matches
 // is a benign race won by another pass; a timed-out Job whose entry sits erroring is
 // left in place to absorb the recreate; an unprocessed completion is left for JobReconcile; and a
 // stale-spec unfinished Job or a processed finished Job is foreground-deleted so the stage can
-// re-run next pass.
+// re-run next pass, unless the live Node shows this pass's view of the package is stale.
 func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1.Job, _package *v1alpha1.Package, skyhookNode wrapper.SkyhookNode, stage v1alpha1.Stage) error {
 	existing, err := r.dal.GetJob(ctx, want.Namespace, want.Name)
 	if err != nil {
@@ -3775,7 +3910,41 @@ func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1
 		jobMatchesPackage(r.opts, _package, *existing, skyhookNode.GetSkyhook(), stage) {
 		return nil
 	}
+
+	// This pass's Node can predate the completion recorded when the Job was processed, and deleting
+	// on it would drop a Job whose stage is already done. Leave the call to a pass that sees the
+	// live entry.
+	stale, err := r.packageEntryStale(ctx, skyhookNode, _package.PackageRef)
+	if err != nil {
+		return err
+	}
+	if stale {
+		return nil
+	}
 	return deleteJobForeground(ctx, r.Client, existing, "finished job superseded by a recreate attempt")
+}
+
+// packageEntryStale reports whether the package's entry on the live Node differs from this pass's.
+func (r *SkyhookReconciler) packageEntryStale(ctx context.Context, skyhookNode wrapper.SkyhookNode, _package v1alpha1.PackageRef) (bool, error) {
+	node := &corev1.Node{}
+	if err := uncachedReader(r.uncached, r.Client).Get(ctx, types.NamespacedName{Name: skyhookNode.GetNode().Name}, node); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("error getting live node %s: %w", skyhookNode.GetNode().Name, err)
+	}
+	live, err := wrapper.NewSkyhookNodeOnly(node, skyhookNode.GetSkyhook().Name)
+	if err != nil {
+		return false, fmt.Errorf("error wrapping node %s: %w", node.Name, err)
+	}
+	want, wantFound := skyhookNode.PackageStatus(_package.GetUniqueName())
+	got, gotFound := live.PackageStatus(_package.GetUniqueName())
+	stale := wantFound != gotFound || (wantFound && (want.Stage != got.Stage || want.State != got.State))
+	if stale {
+		log.FromContext(ctx).Info("keeping finished job: this pass's package entry differs from the live node",
+			"node", node.Name, "package", _package.GetUniqueName(), "pass", want, "live", got)
+	}
+	return stale, nil
 }
 
 // entryErroringAtStage reports whether this package's node-state entry sits at (stage, erroring),
@@ -3986,7 +4155,10 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 			}
 
 			if jobFinished(job) {
-				if r.shouldDeleteFinishedJob(job, pkg, nodeState, skyhook) {
+				rerun, err := r.finishedJobNeedsDelete(ctx, job, pkg, node, nodeState, skyhook)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("error checking finished job %s: %w", job.Name, err))
+				} else if rerun {
 					if err := deleteJobForeground(ctx, r.Client, job, "finished job no longer recorded as done in node state"); err != nil {
 						errs = append(errs, fmt.Errorf("error deleting finished job %s: %w", job.Name, err))
 					} else {
@@ -4013,6 +4185,22 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 	}
 
 	return update, utilerrors.NewAggregate(errs)
+}
+
+// finishedJobNeedsDelete is shouldDeleteFinishedJob confirmed against the live Node. This pass's
+// Node can predate the outcome the Job controller recorded when it processed the Job, and deleting
+// on it would drop a Job whose stage is done. A later pass whose Node is still that old would then
+// read the erroring entry with no Job beside it as a failure, so leave the call to a pass that sees
+// the live entry, as handleExistingJob does.
+func (r *SkyhookReconciler) finishedJobNeedsDelete(ctx context.Context, job *batchv1.Job, pkg *PackageSkyhook, node wrapper.SkyhookNode, nodeState v1alpha1.NodeState, skyhook SkyhookNodes) (bool, error) {
+	if !r.shouldDeleteFinishedJob(job, pkg, nodeState, skyhook) {
+		return false, nil
+	}
+	stale, err := r.packageEntryStale(ctx, node, pkg.PackageRef)
+	if err != nil {
+		return false, err
+	}
+	return !stale, nil
 }
 
 // shouldDeleteFinishedJob is the rerun predicate: a state-recorded finished Job is deleted once

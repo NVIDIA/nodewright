@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted**, 2026-07-10. Answers #223; implemented through #299 to #305. The design was kept current with the code, most recently in #1070, until it was recorded as an ADR on 2026-11-24 and condensed from the [original design](https://github.com/NVIDIA/nodewright/blob/882b699d/docs/designs/2026-07-10-package-execution-as-jobs.md), which has the Job shape, labels, edge cases and validation plan.
+**Accepted**, 2026-07-10. Answers #223; implemented through #299 to #305. The design was kept current with the code, most recently in #1115, until it was recorded as an ADR on 2026-11-24 and condensed from the [original design](https://github.com/NVIDIA/nodewright/blob/4d29cccf/docs/designs/2026-07-10-package-execution-as-jobs.md), which has the Job shape, labels, edge cases and validation plan.
 
 ## Decision summary
 

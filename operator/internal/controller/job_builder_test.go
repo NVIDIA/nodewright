@@ -85,6 +85,69 @@ var _ = Describe("job builders", func() {
 		nodeName = "worker-7"
 	})
 
+	Describe("node-metadata ConfigMap volume", func() {
+		namesConfigMap := func(pod *corev1.Pod) bool {
+			for _, v := range pod.Spec.Volumes {
+				if v.ConfigMap != nil && v.ConfigMap.Name == generateSafeName(253, skyhook.Name, nodeName, "metadata") {
+					return true
+				}
+			}
+			return false
+		}
+		mountedIn := func(containers []corev1.Container) []string {
+			names := make([]string, 0)
+			for _, ctr := range containers {
+				for _, m := range ctr.VolumeMounts {
+					if m.MountPath == "/skyhook-package/node-metadata" {
+						names = append(names, ctr.Name)
+					}
+				}
+			}
+			return names
+		}
+		interruptPod := func() *corev1.Pod {
+			return createInterruptPodForPackage(opts, &v1alpha1.Interrupt{Type: v1alpha1.REBOOT}, "argEncode", pkg, skyhook, nodeName, v1alpha1.StageInterrupt)
+		}
+
+		It("is neither named nor mounted by a package pod when off", func() {
+			pod := createPodFromPackage(opts, pkg, skyhook, nodeName, v1alpha1.StageApply)
+			Expect(namesConfigMap(pod)).To(BeFalse())
+			Expect(mountedIn(slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers))).To(BeEmpty())
+		})
+
+		It("is mounted by every package init container when on", func() {
+			opts.NodeMetadataConfigMaps = true
+
+			pod := createPodFromPackage(opts, pkg, skyhook, nodeName, v1alpha1.StageApply)
+			Expect(namesConfigMap(pod)).To(BeTrue())
+			Expect(pod.Spec.InitContainers).To(HaveLen(3))
+			Expect(mountedIn(pod.Spec.InitContainers)).To(HaveLen(3))
+		})
+
+		It("is never part of an interrupt pod, on or off", func() {
+			for _, on := range []bool{false, true} {
+				opts.NodeMetadataConfigMaps = on
+				pod := interruptPod()
+				Expect(namesConfigMap(pod)).To(BeFalse(), "node metadata on: %t", on)
+				Expect(mountedIn(slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers))).To(BeEmpty(), "node metadata on: %t", on)
+			}
+		})
+
+		It("is removed from the copy directory before the package init container copies, on or off", func() {
+			// The copy directory outlives a stage, so with node metadata off a snapshot an earlier
+			// stage copied would otherwise still be there for the next stage's scripts. Every path
+			// built from SKYHOOK_DIR is quoted: split on a space, the rm would reach host directories
+			// outside the copy directory.
+			want := []string{"-c", `mkdir -p "/root/${SKYHOOK_DIR}" && rm -rf "/root/${SKYHOOK_DIR}/node-metadata" && set -- /skyhook-package/* && if [ -e "$1" ] || [ -L "$1" ]; then cp -r "$@" "/root/${SKYHOOK_DIR}"; fi`}
+			for _, on := range []bool{false, true} {
+				opts.NodeMetadataConfigMaps = on
+				init := createPodFromPackage(opts, pkg, skyhook, nodeName, v1alpha1.StageApply).Spec.InitContainers[0]
+				Expect(init.Name).To(Equal(packageInitContainerName(pkg)))
+				Expect(init.Args).To(Equal(want), "node metadata on: %t", on)
+			}
+		})
+	})
+
 	Describe("createJobFromPackage (package Job)", func() {
 
 		var job *batchv1.Job
@@ -572,7 +635,7 @@ var _ = Describe("pod builders", func() {
 		init, interrupt := pod.Spec.InitContainers[0], pod.Spec.InitContainers[1]
 		Expect(init.Name).To(Equal("foo-init"))
 		Expect(init.Image).To(Equal(getPackageImage(pkg)))
-		Expect(init.Args).To(Equal([]string{"-c", "mkdir -p /root/${SKYHOOK_DIR}"}))
+		Expect(init.Args).To(Equal([]string{"-c", `mkdir -p "/root/${SKYHOOK_DIR}"`}))
 		Expect(interrupt.Name).To(Equal(InterruptContainerName))
 		Expect(init.Env).To(ContainElement(corev1.EnvVar{Name: envSkyhookDir, Value: interrupt.Args[2]}))
 		Expect(init.Resources).To(Equal(interrupt.Resources))

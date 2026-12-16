@@ -70,6 +70,7 @@ cosign-sign-sbom             subject-digest -> ${{ steps.push-chart.outputs.dige
 attest-build-provenance      subject-digest -> ${{ steps.push-chart.outputs.digest }}
 cosign-verify-release        subject-digest -> ${{ steps.push-chart.outputs.digest }}
 
-== .github/workflows/release.yml: publish-chart-ngc ==
+== .github/workflows/chart-ngc-release.yml: publish-chart-ngc ==
+cosign-verify-release        subject-digest -> ${{ steps.chart.outputs.digest }}
 cosign-verify-release        subject-digest -> ${{ steps.copy-oci.outputs.digest }}
-attest-build-provenance      subject-path   -> dist/${{ needs.publish-chart.outputs.name }}-${{ needs.publish-chart.outputs.version }}.tgz
+attest-build-provenance      subject-path   -> dist/${{ steps.chart.outputs.name }}-${{ steps.chart.outputs.version }}.tgz

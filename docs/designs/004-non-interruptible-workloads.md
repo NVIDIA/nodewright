@@ -2,7 +2,7 @@
 
 ## Status
 
-**Proposed**, 2026-11-19 (#962). Answers #543. Merged as a proposal: each decision is accepted or overruled in its follow-up issue. Recorded as an ADR on 2026-11-24 and condensed from the [original proposal](https://github.com/NVIDIA/nodewright/blob/882b699d/docs/designs/non-interruptible-workloads.md), which has the full analysis of current behavior and of each option.
+**Proposed**, 2026-11-19 (#962). Answers #543. Merged as a proposal: each decision is accepted or overruled in its follow-up issue. Recorded as an ADR on 2026-11-24 and condensed from the [original proposal](https://github.com/NVIDIA/nodewright/blob/35758b67/docs/designs/non-interruptible-workloads.md), which has the full analysis of current behavior and of each option.
 
 ## Decision summary
 
@@ -70,7 +70,7 @@ Known gaps that remain:
 
 Follow-up issues, each linked from #543, where its decisions are accepted or overruled:
 
-1. Pick likely-protected nodes last (decisions 2, 3). Sequence with #721, #722 and #936; covers priority readiness, a batch-completion test per progressive strategy, a check against [resources at scale](../operations/resources-at-scale.md), and protected nodes under `safetyLimit`.
+1. Pick likely-protected nodes last (decisions 2, 3). Sequence with #721, #722 and #936; keeps the priority-readiness check #1082 added to batch admission ahead of the likely-protected ordering, and covers a batch-completion test per progressive strategy, a check against [resources at scale](../operations/resources-at-scale.md), and protected nodes under `safetyLimit`.
 2. Record and report hold start (decision 5), including every place that names `drainStart_`.
 3. Show a hold in the CLI, feature-detected against older operators (decision 5).
 4. Honor the pod annotation on opt-in (decision 4), including the drain race.
@@ -79,5 +79,5 @@ Follow-up issues, each linked from #543, where its decisions are accepted or ove
 ## References
 
 - #543, the question; #962, the original proposal with the full option analysis.
-- #936, #721, #722: the same batch and sticky-slot code; #1048 (#979): version bumps admitted by `createNewBatch`.
+- #936, #721, #722: the same batch and sticky-slot code; #1048 (#979): version bumps admitted by `createNewBatch`; #1082: nodes waiting on a higher-priority NodeWright kept out of new batches.
 - #867: the status churn decision 5 avoids by carrying no elapsed time.

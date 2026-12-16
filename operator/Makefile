@@ -193,9 +193,19 @@ print-k8s-test-versions-github-output: ## Print Kubernetes test versions in GitH
 	@YQ="$(YQ)" $(VERSIONS) --print
 
 .PHONY: print-chart-agent-image
+CHART_AGENT := .controllerManager.manager.agent
+
 print-chart-agent-image: ## Print the agent image chart/values.yaml pins, for AGENT_IMAGE.
 	@$(MAKE) --no-print-directory yq >/dev/null
-	@echo "$$($(YQ) -r '.controllerManager.manager.agent.repository' ../chart/values.yaml):$$($(YQ) -r '.controllerManager.manager.agent.tag' ../chart/values.yaml)"
+	@repo=$$($(YQ) -r '$(CHART_AGENT).repository // ""' ../chart/values.yaml) || exit 1; \
+	tag=$$($(YQ) -r '$(CHART_AGENT).tag // ""' ../chart/values.yaml) || exit 1; \
+	digest=$$($(YQ) -r '$(CHART_AGENT).digest // ""' ../chart/values.yaml) || exit 1; \
+	if [ -z "$$repo" ]; then \
+		echo "Error: chart/values.yaml has no $(CHART_AGENT).repository" >&2; exit 1; \
+	elif [ -n "$$tag" ] && [ -n "$$digest" ]; then echo "$$repo:$$tag@$$digest"; \
+	elif [ -n "$$digest" ]; then echo "$$repo@$$digest"; \
+	elif [ -n "$$tag" ]; then echo "$$repo:$$tag"; \
+	else echo "Error: chart/values.yaml sets neither $(CHART_AGENT).tag nor .digest" >&2; exit 1; fi
 
 ## Docker Hub resets connections often enough that an unretried inspect fails CI
 ## with "not published" for an image that is published. RETRY only wraps reads.
@@ -272,10 +282,11 @@ CHAINSAW_ARGS:=--exec-timeout 30s --parallel 1
 POOL_NON_DEFAULT := interrupt uninstall lifecycle
 POOL_NOTIN_SELECTOR := pool notin ($(shell echo $(POOL_NON_DEFAULT) | tr ' ' ','))
 
-e2e-tests: chainsaw install run build-cli ensure-test-symlinks prepare-metrics-test-access ## Run end to end tests. Set POOL=<name> to run a single pool; unset runs all.
+e2e-tests: chainsaw install build-cli ensure-test-symlinks prepare-metrics-test-access ## Run end to end tests. Set POOL=<name> to run a single pool; unset runs all.
 	## requires a cluster to be running with access
 	## locally use kind to create clusters
 	## in ci, the plan current is to have a real cluster, and create a node pool for testing
+	$(MAKE) run
 ifeq ($(POOL),core)
 	SKYHOOK_NAMESPACE=$(SKYHOOK_NAMESPACE) METRICS_TEST_SERVICE_ACCOUNT=$(METRICS_TEST_SERVICE_ACCOUNT) $(CHAINSAW) test --test-dir ../k8s-tests/chainsaw/nodewright --selector '$(POOL_NOTIN_SELECTOR)' $(CHAINSAW_ARGS)
 else ifneq ($(POOL),)
@@ -286,9 +297,10 @@ endif
 	$(MAKE) kill
 	go tool covdata textfmt -i=$(REPORTING)/int -o reporting/int.coverprofile
 
-cli-e2e-tests: chainsaw install run build-cli-with-coverage ensure-test-symlinks ## Run CLI end to end tests with coverage.
+cli-e2e-tests: chainsaw install build-cli-with-coverage ensure-test-symlinks ## Run CLI end to end tests with coverage.
 	## Tests the kubectl-nodewright CLI commands against a real cluster
 	## Requires nodes labeled with skyhook.nvidia.com/test-node=skyhooke2e
+	$(MAKE) run
 	@mkdir -p $(REPORTING)/cli-cover
 	@# Ensure bin/nodewright exists (build-cli-with-coverage only creates bin/nodewright-cover)
 	@if [ ! -f bin/nodewright ]; then \
@@ -415,9 +427,10 @@ migration-test: helm push-local-image ## Run the Skyhook->NodeWright upgrade mig
 	LOCAL_OPERATOR_IMG=$(LOCAL_OPERATOR_IMG) HELM=$(HELM) KUBECTL=$(KUBECTL) \
 		../k8s-tests/migration/run.sh
 
-deployment-policy-tests: chainsaw install run ensure-test-symlinks prepare-metrics-test-access ## Run all deployment policy E2E tests (requires 15-node cluster).
+deployment-policy-tests: chainsaw install ensure-test-symlinks prepare-metrics-test-access ## Run all deployment policy E2E tests (requires 15-node cluster).
 	## requires a 15-node cluster to be running with access
 	## use 'make create-deployment-policy-cluster' to create the cluster
+	$(MAKE) run
 	SKYHOOK_NAMESPACE=$(SKYHOOK_NAMESPACE) METRICS_TEST_SERVICE_ACCOUNT=$(METRICS_TEST_SERVICE_ACCOUNT) $(CHAINSAW) test --test-dir ../k8s-tests/chainsaw/deployment-policy $(CHAINSAW_ARGS)
 	$(MAKE) kill
 	go tool covdata textfmt -i=$(REPORTING)/int -o reporting/int.coverprofile
@@ -660,6 +673,19 @@ BACKGROUND?=true
 ## agentless image, and a shared variable would hand them the real agent whenever AGENT_IMAGE is
 ## set for `make test`, while a global agentless AGENT_IMAGE would satisfy the guard.
 RUN_AGENT_IMAGE?=$(IMG_REPO)/agentless:6.2.0
+# MAKELEVEL is 0 only for the make the user typed. A sub-make such as
+# helm-tests' "$(MAKE) run" has goal run, so without this every `make test`
+# would warn. origin is file for the ?= default above, and command line or
+# environment when the user set RUN_AGENT_IMAGE (operator-agent-tests does).
+ifeq ($(MAKELEVEL),0)
+ifneq ($(filter run,$(MAKECMDGOALS)),)
+ifneq ($(AGENT_IMAGE),)
+ifeq ($(origin RUN_AGENT_IMAGE),file)
+$(warning AGENT_IMAGE is set but make run ignores it and injects $(RUN_AGENT_IMAGE). To run a real agent use: make run RUN_AGENT_IMAGE="$$(make -s print-chart-agent-image)")
+endif
+endif
+endif
+endif
 LOG_LEVEL?=info
 ifndef CI
 run: manifests generate reporting install kill ## Run a controller from your host.

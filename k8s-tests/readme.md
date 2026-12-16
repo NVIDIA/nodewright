@@ -82,7 +82,7 @@ Due to some limitations it can be hard to test circumstances where a node will b
 
 1. Run `make create-kind-cluster` and wait for local cluster to be brought up
 2. Run `make install` to install the nodewright CRD into the cluster
-3. Use VSCode's debugger to run the operator with your local cluster
+3. Use VSCode's debugger to run the operator with your local cluster, with `NODE_METADATA_CONFIGMAPS=true` in its environment. The per-node metadata ConfigMaps, and the orphan cleanup this procedure checks, exist only with it on
 4. Use `kubectl apply -f k8s-tests/chainsaw/nodewright/simple-nodewright/nodewright.yaml` to define a nodewright
 5. Use `kubectl` or `k9s` to overview the state of the nodewright and its resources. Look for the configmap named `{nodewright.Name}-{node.Name}-metadata`
 6. Remove the node with `kubectl delete node {node.Name}`

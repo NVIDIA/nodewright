@@ -60,6 +60,6 @@ A `//+kubebuilder:rbac` or webhook marker, or an env option on the manager (`ope
 From `operator/`:
 
 - `make run` starts the controller in the background against the current kubeconfig (`ENABLE_WEBHOOKS=false` by default) and writes its PID to `operator/reporting/int/run.PID`. Always `make kill` before running it again, or two managers fight for leadership.
-- `make run` injects the agentless image. Set `RUN_AGENT_IMAGE` for a real agent; `AGENT_IMAGE` is ignored there.
+- `make run` injects the agentless image. Set `RUN_AGENT_IMAGE` for a real agent; `AGENT_IMAGE` is ignored there. It warns when `AGENT_IMAGE` is set without `RUN_AGENT_IMAGE`.
 - `make install` / `make uninstall` apply or remove the CRDs on the current cluster.
 - `make build` builds the manager and CLI and also runs manifests, generate, fmt, vet and lint.

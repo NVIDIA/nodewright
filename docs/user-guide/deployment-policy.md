@@ -191,14 +191,34 @@ When a parameter is omitted, the operator applies the default in the table above
 
 ### What counts as a failure
 
-- A **node** counts as failed when its Status is `erroring` at the point the batch is evaluated. See [Operator Status](../architecture/operator-status.md) for how a node's Status is derived.
+- A **node** counts as failed when its Status is `erroring` at the point the batch is evaluated, or when one of its packages failed and it reads `paused`, `disabled`, `blocked` or `waiting` for now (see below). See [Operator Status](../architecture/operator-status.md) for how a node's Status is derived.
 - A **batch** counts as failed when the percentage of its **non-blocked** nodes that completed successfully falls below `batchThreshold`. With `batchThreshold: 100`, one erroring node fails the whole batch.
-- **Blocked nodes are excluded from the score, not counted against it.** The denominator is the batch's completed plus failed nodes, so a batch of 9 completed and 1 blocked scores 100%, not 90%. If every node in a batch is `blocked`, for example by a taint the NodeWright does not tolerate, the batch is not evaluated at all and the operator waits for those nodes to unblock.
+- **Blocked nodes are excluded from the score, not counted against it.** The denominator is the batch's completed plus failed nodes, so a batch of 9 completed and 1 blocked scores 100%, not 90%. If every node in a batch is `blocked`, for example by a taint the NodeWright does not tolerate, the batch is not evaluated at all and the operator waits for those nodes to unblock. A blocked node with a failed package still counts as failed; see the next points.
 - **Blocked nodes do hold back rollout progress.** The progress percentage that `safetyLimit` is compared against is completed plus failed nodes over every node in the compartment, and blocked nodes sit in the denominator without ever advancing the numerator. A compartment with enough permanently blocked nodes can therefore never reach its `safetyLimit`.
-- A batch is evaluated **once it finishes**, not the moment a node starts erroring. Nodes already admitted to the batch run to completion first, so stopping happens at batch granularity and never mid-batch.
+- A batch is evaluated **once it finishes**, not the moment a node starts erroring. Nodes already admitted to the batch run to completion first, so stopping happens at batch granularity and never mid-batch. That includes a node whose package Job is still running, or whose failure is still being recorded, while it reads `paused`, `disabled` or `waiting`: the batch waits for that Job. An ignored or untolerated node reads `blocked` and holds no slot in the batch, so the batch does not wait for its Job.
 - **A failing interrupt holds its batch until its Job fails.** Its node reads `in_progress`, not `erroring`, until the interrupt has failed again after `JOB_BACKOFF_LIMIT` restarts, or, for a reboot, until its Job's deadline; a failing reboot with no deadline never counts as failed. See [A failing interrupt](custom-resource.md#a-failing-interrupt).
+- **A failed node keeps counting as failed while it reads another status.** While the NodeWright is paused or disabled, the node is blocked, or `sequencing: node` holds it at `waiting` for a higher-priority NodeWright, a node with a package whose State reads `erroring` still counts toward its batch as failed, so when it reads `erroring` again the failure is not scored a second time. A package that fails while the node reads one of those statuses counts once, as soon as no Job is retrying it. A node that reads `erroring` only because a drain timed out has no failed package, so it does not count while it reads one of those statuses.
 - Stopping applies to **the compartment that failed**, not the entire NodeWright. Other compartments continue rolling out.
 - A stopped compartment stays stopped until its batch state is reset. See [Batch State Reset](#batch-state-reset).
+
+#### Recovering from a failure that happened while a node was hidden
+
+A package can fail for good while its node reads `paused`, `disabled`, `blocked` or `waiting`. That includes a stage whose Job the operator deletes itself, after a spec edit while the NodeWright is paused or an `AGENT_IMAGE` change on upgrade: its entry is left `erroring` with no Job. Either way the node counts as failed, and its batch can stop the compartment.
+
+Fix the package, then reset the batch state:
+
+```bash
+kubectl nodewright deployment-policy reset <name> --confirm
+```
+
+The reset counts the compartment's nodes from the start, so the next reconcile scores the failed node again, as part of the first batch. With `failureThreshold` above 1 that leaves the compartment running, and the failed stage runs again with a fresh Job. With `failureThreshold: 1` it can stop the compartment again. Then clear the node's state for the NodeWright first, and reset the batch state after it:
+
+```bash
+kubectl nodewright node reset <node> --nodewright <name> --confirm
+kubectl nodewright deployment-policy reset <name> --confirm
+```
+
+The node then runs all of the NodeWright's packages again from the start, interrupts included. `--clear-stale-erroring` does not help here: it leaves a node alone while a package on it reads `erroring`.
 
 ### Safety Limit Behavior
 
@@ -380,7 +400,12 @@ checkpoint changes only up to the terminal outcomes that the membership churn ca
 explain. Any residual genuine progress is evaluated in the same reconciliation pass,
 so one pass can both rebaseline for churn and advance a completed batch. A returning
 terminal node with no trustworthy prior observation, including after pause or disable,
-is treated as already terminal rather than as new batch progress. If only one outcome
+is treated as already terminal rather than as new batch progress. Failures are the
+exception, because a batch keeps counting a failed node while a status the operator
+imposes hides it (see [What counts as a failure](#what-counts-as-a-failure)): a node whose
+package failed since the last pass is new batch progress, even if it is hidden again, and
+a failed node that read `blocked` or `waiting` at the last pass is held as already
+counted. If only one outcome
 count later moves backwards, for example when a node recovers from `Erroring` to
 `Complete`, only that checkpoint is corrected so positive progress in the other outcome
 is still evaluated.
@@ -481,23 +506,48 @@ See [CLI documentation](cli.md) for full command details.
 
 ## Known Issues
 
+### A failed node that fills its batch stalls the rollout instead of stopping it
+
+When the nodes that failed take every slot in their compartment's batch, as with `initialBatch: 1` or a one-node budget, they keep those slots and no new batch starts ([#890](https://github.com/NVIDIA/nodewright/issues/890)). The failed batch is counted once. So a `failureThreshold` above 1 is never reached, and `shouldStop` is never set. The remaining nodes stay `waiting` and the NodeWright reads `unknown`; the rollout neither proceeds nor stops.
+
+Since operator v0.22.0, a version bump goes through the deployment policy instead of starting every node at once, so a bump whose package fails can reach this as well. Before, every node started the new version together, and all of them failed in a single batch.
+
+You can recognize it by a compartment whose `batchState` shows `lastBatchFailed: true` with `consecutiveFailures` below the threshold, while one node reads `erroring`, others read `waiting`, and none is `in_progress`:
+
+```bash
+kubectl get nodewright <name> -o json | jq '.status.compartmentStatuses'
+```
+
 ### Node stuck `erroring` after a failed attempt succeeded on retry (operator v0.19.0 and earlier)
 
 A package stage fails an attempt and then succeeds on retry, but the node status stays `erroring` and the compartment's rollout is stopped. The most common case is a native `interrupt: {type: reboot}`: the host reboots and returns `Ready` with the package at `stage: interrupt, state: complete`, but post-interrupt never runs and the node stays cordoned, because the shutdown ended the interrupt container and the operator recorded that as a failure ([#633](https://github.com/NVIDIA/nodewright/issues/633)). Operators after v0.19.0 mark a node `erroring` only when a stage actually fails, not on an attempt that is retried, but a node that is already stuck stays stuck until you recover it.
 
-Confirm it is this and not a genuine failure. All of these must hold; otherwise the node failed for a real reason, and the recovery below would hide it:
+Recover the nodes and the stopped batch with one command. Preview it first:
 
-- the node status reads `erroring`;
-- the package that failed has since completed its stage (for a reboot, `stage: interrupt, state: complete`), and no package on the node is `erroring`;
-- the node has no `nodewright.nvidia.com/drainStart_<name>` annotation, which a timed-out drain leaves behind.
+```bash
+kubectl nodewright deployment-policy reset <name> --clear-stale-erroring --dry-run
+kubectl nodewright deployment-policy reset <name> --clear-stale-erroring --confirm
+```
+
+It sets every node with a stale `erroring` status back to `waiting`, then resets the batch state. Package progress is kept, so finished steps don't run again and a reboot that already happened isn't repeated. Steps that haven't finished, such as another package's interrupt, still run. With `REAPPLY_ON_REBOOT=true` on the operator, a later reboot still resets the node so its packages run again, as any reboot does there. Do not pause the NodeWright first: pausing overwrites every node's status with `paused`, and the command refuses to run.
+
+A node is left alone, with the reason printed, when it may have failed for real:
+
+- a package on it is `erroring` or `unknown`;
+- it has a `nodewright.nvidia.com/drainStart_<name>` annotation, which a timed-out drain leaves behind;
+- its package state, or that of a package on it, is missing or cannot be read.
+
+A node left `erroring` still counts as failed at the next reconcile and can stop its batch again. Fix the failure first.
+
+With a CLI that does not have the flag, confirm by hand that a node's status reads `erroring` and that none of the points above hold:
 
 ```bash
 kubectl get node <node-name> -o jsonpath='{.metadata.annotations.nodewright\.nvidia\.com/status_<name>}'
 kubectl get node <node-name> -o jsonpath='{.metadata.annotations.nodewright\.nvidia\.com/nodeState_<name>}' | jq
-kubectl get node <node-name> -o jsonpath='{.metadata.annotations.nodewright\.nvidia\.com/drainStart_<name>}'
+kubectl get node <node-name> -o json | jq '.metadata.annotations | has("nodewright.nvidia.com/drainStart_<name>")'
 ```
 
-Set every affected node's status back to `waiting`, then reset the batch state once:
+The last command must print `false`. Then set every affected node's status back to `waiting` and reset the batch state once. Do the nodes first: a batch reset made while a node still reads `erroring` is undone by the next reconcile.
 
 ```bash
 kubectl annotate node <node-name> nodewright.nvidia.com/status_<name>=waiting --overwrite
@@ -505,8 +555,6 @@ kubectl label node <node-name> nodewright.nvidia.com/status_<name>=waiting --ove
 
 kubectl nodewright deployment-policy reset <name> --confirm
 ```
-
-Do the nodes first: a batch reset made while a node still reads `erroring` is undone by the next reconcile. Package progress is kept, so nothing re-runs and no node reboots again.
 
 CLI v0.4.0 and earlier cannot clear a stopped batch: their reset drops every batch-state field that is zero or `false` from the patch, so `shouldStop` survives it. With those versions, replace the last command with a JSON patch for each stopped compartment (`__default__` if no compartment selector matched):
 

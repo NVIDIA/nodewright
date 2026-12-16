@@ -9,7 +9,7 @@
 | `github.com/antlr4-go/antlr/v4` | BSD-3-Clause | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/antlr4-go/antlr/v4/LICENSE |
 | `github.com/beorn7/perks/quantile` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/beorn7/perks/LICENSE |
 | `github.com/blang/semver/v4` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/blang/semver/v4/LICENSE |
-| `github.com/cenkalti/backoff/v5` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v5/LICENSE |
+| `github.com/cenkalti/backoff/v7` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v7/LICENSE |
 | `github.com/cespare/xxhash/v2` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cespare/xxhash/v2/LICENSE.txt |
 | `github.com/davecgh/go-spew/spew` | ISC | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/davecgh/go-spew/LICENSE |
 | `github.com/emicklei/go-restful/v3` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/emicklei/go-restful/v3/LICENSE |
@@ -49,6 +49,7 @@
 | `github.com/modern-go/reflect2` | Apache-2.0 | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/modern-go/reflect2/LICENSE |
 | `github.com/monochromegane/go-gitignore` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/monochromegane/go-gitignore/LICENSE |
 | `github.com/munnerz/goautoneg` | BSD-3-Clause | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/munnerz/goautoneg/LICENSE |
+| `github.com/pandatix/go-abnf` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/pandatix/go-abnf/LICENSE |
 | `github.com/peterbourgon/diskv` | MIT | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/peterbourgon/diskv/LICENSE |
 | `github.com/pmezard/go-difflib/difflib` | BSD-3-Clause | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/pmezard/go-difflib/LICENSE |
 | `github.com/prometheus/client_golang/internal/github.com/golang/gddo/httputil` | BSD-3-Clause | https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/prometheus/client_golang/internal/github.com/golang/gddo/LICENSE |
@@ -483,10 +484,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### github.com/cenkalti/backoff/v5
+### github.com/cenkalti/backoff/v7
 
 * License: MIT
-* Source: https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v5/LICENSE
+* Source: https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/cenkalti/backoff/v7/LICENSE
 
 #### LICENSE
 
@@ -6393,6 +6394,37 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### github.com/pandatix/go-abnf
+
+* License: MIT
+* Source: https://github.com/NVIDIA/nodewright/blob/HEAD/operator/vendor/github.com/pandatix/go-abnf/LICENSE
+
+#### LICENSE
+
+```text
+MIT License
+
+Copyright (c) 2024 Lucas TESSON - PandatiX <lucastesson@protonmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### github.com/peterbourgon/diskv
