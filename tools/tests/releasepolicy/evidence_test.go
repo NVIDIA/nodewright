@@ -305,10 +305,10 @@ var wiringActions = []struct {
 	label     string
 	inputs    []string
 }{
-	{"./.github/actions/cosign-attest-multiplatform", "cosign-attest-multiplatform", []string{"index-digest"}},
+	{"./.github/actions/cosign-attest-multiplatform", "cosign-attest-multiplatform", []string{"index-digest", "sign-platforms"}},
 	{"./.github/actions/cosign-sign-sbom", "cosign-sign-sbom", []string{"subject-digest"}},
 	{"actions/attest-build-provenance", "attest-build-provenance", []string{"subject-digest", "subject-path"}},
-	{"./.github/actions/cosign-verify-release", "cosign-verify-release", []string{"subject-digest", "platform-digests"}},
+	{"./.github/actions/cosign-verify-release", "cosign-verify-release", []string{"subject-digest", "platform-digests", "verify-platform-signatures"}},
 }
 
 func workflowWiring(steps Steps) []evidenceWiring {
