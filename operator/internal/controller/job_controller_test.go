@@ -708,10 +708,12 @@ var _ = Describe("JobReconcile", func() {
 			return node
 		}
 
+		const failedPods int32 = 3
+
 		// The Job is not yet marked processed, so a re-served event reaches the state write again.
-		failedJob := func(stage v1alpha1.Stage, failed int32) (*batchv1.Job, *corev1.Pod) {
-			job := packageJob(stage, false, trueCondition(batchv1.JobFailed, batchv1.JobReasonBackoffLimitExceeded))
-			job.Status.Failed = failed
+		failedApplyJob := func() (*batchv1.Job, *corev1.Pod) {
+			job := packageJob(v1alpha1.StageApply, false, trueCondition(batchv1.JobFailed, batchv1.JobReasonBackoffLimitExceeded))
+			job.Status.Failed = failedPods
 			return job, genuineFailedChildPod(job, "attempt-exit-1", time.Minute)
 		}
 
@@ -732,10 +734,10 @@ var _ = Describe("JobReconcile", func() {
 		}
 
 		It("marks the node erroring and corrects Restarts, keeping what the pod watch recorded", func() {
-			job, attempt := failedJob(v1alpha1.StageApply, 3)
+			job, attempt := failedApplyJob()
 			r := newReconciler(erroringNode(v1alpha1.StageApply, 2, v1alpha1.StatusInProgress), job, attempt)
 			want := getNodeState(r)[pkgRef.GetUniqueName()]
-			want.Restarts = 3
+			want.Restarts = failedPods
 
 			_, err := r.JobReconcile(ctx, job)
 			Expect(err).ToNot(HaveOccurred())
@@ -749,7 +751,7 @@ var _ = Describe("JobReconcile", func() {
 			// The genuine attempt the pod watch recorded has been garbage-collected, leaving only an
 			// admission rejection to judge. The entry stays erroring as the timeout marker, so the
 			// node has to be marked, and the count is every failed pod but that rejection.
-			job, _ := failedJob(v1alpha1.StageApply, 3)
+			job, _ := failedApplyJob()
 			r := newReconciler(erroringNode(v1alpha1.StageApply, 1, v1alpha1.StatusInProgress), job,
 				rejectedChildPod(job, "attempt-outofpods"))
 
@@ -757,14 +759,14 @@ var _ = Describe("JobReconcile", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(nodeStatus(getNode(r))).To(Equal(v1alpha1.StatusErroring))
-			Expect(getNodeState(r)[pkgRef.GetUniqueName()].Restarts).To(Equal(int32(2)))
+			Expect(getNodeState(r)[pkgRef.GetUniqueName()].Restarts).To(Equal(failedPods - 1))
 			Expect(getJob(r, job.Name).Annotations).To(HaveKeyWithValue(annotationStateRecorded, annotationValueTrue))
 		})
 
 		It("writes nothing on a re-served event", func() {
 			// The first event already corrected Restarts and marked the node.
-			job, attempt := failedJob(v1alpha1.StageApply, 3)
-			r := newReconciler(erroringNode(v1alpha1.StageApply, 3, v1alpha1.StatusErroring), job, attempt)
+			job, attempt := failedApplyJob()
+			r := newReconciler(erroringNode(v1alpha1.StageApply, failedPods, v1alpha1.StatusErroring), job, attempt)
 			before := getNode(r)
 
 			_, err := r.JobReconcile(ctx, job)
@@ -778,7 +780,7 @@ var _ = Describe("JobReconcile", func() {
 		It("leaves an entry erroring at another stage untouched", func() {
 			// The node has moved on to config and is failing there; an apply Job's terminal event
 			// must not overwrite the newer stage's count.
-			job, attempt := failedJob(v1alpha1.StageApply, 3)
+			job, attempt := failedApplyJob()
 			r := newReconciler(erroringNode(v1alpha1.StageConfig, 1, v1alpha1.StatusInProgress), job, attempt)
 			before := getNode(r)
 
