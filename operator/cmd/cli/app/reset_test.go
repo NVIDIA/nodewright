@@ -730,7 +730,8 @@ var _ = Describe("Reset Command", func() {
 			cmd.SetIn(bytes.NewBufferString("y\n"))
 		})
 
-		setupSkyhookCR := func(name, version string) {
+		setupSkyhookCR := func(version string) {
+			const name = "demo"
 			sk := &v1alpha1.NodeWright{}
 			sk.Name = name
 			sk.Annotations = map[string]string{
@@ -748,11 +749,11 @@ var _ = Describe("Reset Command", func() {
 				Return(&unstructured.Unstructured{}, nil).Maybe()
 		}
 
-		addNode := func(name string, ns v1alpha1.NodeState) {
+		addNode := func(ns v1alpha1.NodeState) {
 			raw, _ := json.Marshal(ns)
 			n := &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: name,
+					Name: "n1",
 					Annotations: map[string]string{
 						"nodewright.nvidia.com/nodeState_demo": string(raw),
 					},
@@ -763,8 +764,8 @@ var _ = Describe("Reset Command", func() {
 		}
 
 		It("removes only the named package entry from each node", func() {
-			setupSkyhookCR("demo", "v0.15.0")
-			addNode("n1", v1alpha1.NodeState{
+			setupSkyhookCR("v0.15.0")
+			addNode(v1alpha1.NodeState{
 				"pkg1|1.0": {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StageApply, State: v1alpha1.StateComplete},
 				"pkg2|2.0": {Name: "pkg2", Version: "2.0", Stage: v1alpha1.StageConfig, State: v1alpha1.StateComplete},
 			})
@@ -781,8 +782,8 @@ var _ = Describe("Reset Command", func() {
 		})
 
 		It("with name:version only removes if version matches", func() {
-			setupSkyhookCR("demo", "v0.15.0")
-			addNode("n1", v1alpha1.NodeState{
+			setupSkyhookCR("v0.15.0")
+			addNode(v1alpha1.NodeState{
 				"pkg1|1.0": {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StageApply, State: v1alpha1.StateComplete},
 			})
 			opts := &resetOptions{confirm: true, skipBatchReset: true, pkg: "pkg1:9.9"}
@@ -797,8 +798,8 @@ var _ = Describe("Reset Command", func() {
 		})
 
 		It("removes the entire annotation when the last entry is removed", func() {
-			setupSkyhookCR("demo", "v0.15.0")
-			addNode("n1", v1alpha1.NodeState{
+			setupSkyhookCR("v0.15.0")
+			addNode(v1alpha1.NodeState{
 				"pkg1|1.0": {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StageApply, State: v1alpha1.StateComplete},
 			})
 			opts := &resetOptions{confirm: true, skipBatchReset: true, pkg: "pkg1"}
@@ -810,7 +811,7 @@ var _ = Describe("Reset Command", func() {
 
 		DescribeTable("rejects malformed --package",
 			func(value string) {
-				addNode("n1", v1alpha1.NodeState{"pkg1|1.0": {Name: "pkg1", Version: "1.0"}})
+				addNode(v1alpha1.NodeState{"pkg1|1.0": {Name: "pkg1", Version: "1.0"}})
 				opts := &resetOptions{confirm: true, skipBatchReset: true, pkg: value}
 				err := runReset(gocontext.Background(), cmd, kubeClient, "demo", opts, cliCtx)
 				Expect(err).To(HaveOccurred())
@@ -820,8 +821,8 @@ var _ = Describe("Reset Command", func() {
 		)
 
 		It("rejects --package against an operator older than the supported floor", func() {
-			setupSkyhookCR("demo", "v0.7.0")
-			addNode("n1", v1alpha1.NodeState{
+			setupSkyhookCR("v0.7.0")
+			addNode(v1alpha1.NodeState{
 				"pkg1|1.0": {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StageApply, State: v1alpha1.StateComplete},
 			})
 			opts := &resetOptions{confirm: true, skipBatchReset: true, pkg: "pkg1"}
