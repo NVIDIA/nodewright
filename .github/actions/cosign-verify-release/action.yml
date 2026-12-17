@@ -21,6 +21,7 @@
 # claims:
 #
 #   Signature        index digest     "this artifact is ours"
+#   CLI signature    platform digest  "this CLI can be verified directly"
 #   SLSA provenance  index digest     "this artifact came out of that build"
 #   CycloneDX SBOM   platform digest  "this root filesystem contains these packages"
 #   OpenVEX          platform digest  "those packages are/are not exploitable here"
@@ -58,6 +59,10 @@ inputs:
       chart, which keeps all evidence on subject-digest.
     required: false
     default: ""
+  verify-platform-signatures:
+    description: Require a release signature on each CLI platform digest.
+    required: false
+    default: "false"
   certificate-identity-regexp:
     description: Expected Fulcio certificate identity regexp.
     required: true
@@ -85,6 +90,7 @@ runs:
         SUBJECT_NAME: ${{ inputs.subject-name }}
         SUBJECT_DIGEST: ${{ inputs.subject-digest }}
         PLATFORM_DIGESTS: ${{ inputs.platform-digests }}
+        VERIFY_PLATFORM_SIGNATURES: ${{ inputs.verify-platform-signatures }}
         CERTIFICATE_IDENTITY_REGEXP: ${{ inputs.certificate-identity-regexp }}
         CERTIFICATE_OIDC_ISSUER: ${{ inputs.certificate-oidc-issuer }}
       run: |
@@ -137,16 +143,26 @@ runs:
 
         subject="${SUBJECT_NAME}@${SUBJECT_DIGEST}"
 
-        timeout --foreground 120s cosign verify \
-          --certificate-identity-regexp "${CERTIFICATE_IDENTITY_REGEXP}" \
-          --certificate-oidc-issuer "${CERTIFICATE_OIDC_ISSUER}" \
-          --new-bundle-format=true \
-          "${subject}"
+        verify_signature() {
+          timeout --foreground 120s cosign verify \
+            --certificate-identity-regexp "${CERTIFICATE_IDENTITY_REGEXP}" \
+            --certificate-oidc-issuer "${CERTIFICATE_OIDC_ISSUER}" \
+            --new-bundle-format=true \
+            "$1"
+        }
+        verify_signature "${subject}"
 
         if [ "${#platform_digests[@]}" -eq 0 ]; then
+          if [ "${VERIFY_PLATFORM_SIGNATURES:-false}" = "true" ]; then
+            echo "::error::platform signatures requested without platform digests"
+            exit 1
+          fi
           verify_attestation cyclonedx "${subject}"
         else
           for digest in "${platform_digests[@]}"; do
+            if [ "${VERIFY_PLATFORM_SIGNATURES:-false}" = "true" ]; then
+              verify_signature "${SUBJECT_NAME}@${digest}"
+            fi
             verify_attestation cyclonedx "${SUBJECT_NAME}@${digest}"
             verify_attestation openvex "${SUBJECT_NAME}@${digest}"
           done

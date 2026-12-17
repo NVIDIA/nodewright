@@ -36,6 +36,8 @@
 #                                         attestation-only images hit a known
 #                                         issue with Kyverno's
 #                                         ImageValidatingPolicy.
+# CLI signature      Each platform       Consumers can verify a single CLI
+#                     manifest            by digest without the release index.
 # CycloneDX SBOM      Each platform       One SBOM describes one root
 #                     manifest            filesystem.
 # OpenVEX             Each platform       A VEX claim is verifiable only when
@@ -119,6 +121,10 @@ inputs:
       self-describing layout does not materialise.
     required: false
     default: "v3.1.3"
+  sign-platforms:
+    description: Sign each platform manifest as well as the index for CLI releases.
+    required: false
+    default: "false"
 
 outputs:
   platform-digests:
@@ -390,8 +396,6 @@ runs:
           fi
         done
 
-    # Signature on the index, not on the platforms. See the subject policy at
-    # the top of this file.
     - name: Sign index
       shell: bash
       env:
@@ -410,6 +414,7 @@ runs:
         SUBJECT_NAME: ${{ inputs.subject-name }}
         PLATFORM_DIGESTS: ${{ steps.platforms.outputs.platform-digests }}
         EVIDENCE_DIR: ${{ steps.evidence.outputs.evidence-dir }}
+        SIGN_PLATFORMS: ${{ inputs.sign-platforms }}
       run: |
         set -euo pipefail
 
@@ -429,6 +434,9 @@ runs:
           # works and still defaults to true. Drop it from every call site,
           # and from the release-policy test that requires it, when a cosign
           # release removes it outright.
+          if [ "${SIGN_PLATFORMS:-false}" = "true" ]; then
+            timeout --foreground 120s cosign sign --yes --new-bundle-format=true "${subject}"
+          fi
           timeout --foreground 120s cosign attest \
             --yes \
             --new-bundle-format=true \

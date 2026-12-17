@@ -128,7 +128,7 @@ The CLI's `pause`, `resume`, `disable`, and `enable` commands set these annotati
 
 ## Installation
 
-Each CLI release is published as an OCI artifact, `ghcr.io/nvidia/nodewright/cli:<version>`, with one binary per platform (Linux, macOS and Windows on amd64 and arm64), and as archives on the [GitHub releases page](https://github.com/NVIDIA/nodewright/releases) under `cli/*` tags. Both hold the same binaries. `latest` is the newest stable release. `cli/v0.5.0` and earlier exist only as archives.
+Each CLI release is published as an OCI artifact, `ghcr.io/nvidia/nodewright/cli:<version>`, with one binary per platform (Linux, macOS and Windows on amd64 and arm64), and as archives on the [GitHub releases page](https://github.com/NVIDIA/nodewright/releases) under `cli/*` tags. For releases with the binary annotations, the OCI layer is the exact release archive and its digest matches the entry in `checksums.txt`. `latest` is the newest stable release. `cli/v0.5.0` and earlier exist only as archives.
 
 ### Install script (Linux and macOS)
 
@@ -145,12 +145,15 @@ The script needs only `curl`, `tar`, `gzip` and a SHA-256 tool. It checks what i
 ### oras
 
 ```bash
-oras pull --platform darwin/arm64 ghcr.io/nvidia/nodewright/cli:latest
-tar -xzf kubectl-nodewright.tar.gz
-mv kubectl-nodewright /usr/local/bin/   # or another directory in $PATH
+VERSION=vX.Y.Z  # Replace with the CLI version to install
+oras pull --platform darwin/arm64 "ghcr.io/nvidia/nodewright/cli:${VERSION}"
+tar -xzf "nodewright_${VERSION}_darwin_arm64.tar.gz"
+mv nodewright /usr/local/bin/kubectl-nodewright
 ```
 
-Each platform is a one-layer image whose layer, `kubectl-nodewright.tar.gz`, holds the executable binary. On Windows use `--platform windows/amd64` (or `windows/arm64`) and extract with the built-in `tar`; the file is `kubectl-nodewright.exe`.
+On Windows, select `windows/amd64` or `windows/arm64`. Extract the `.tar.gz` with the built-in `tar` and rename `nodewright.exe` to `kubectl-nodewright.exe`.
+
+Earlier OCI releases such as `cli/v0.5.1-rc.2` return `kubectl-nodewright.tar.gz` with the plugin already named `kubectl-nodewright` (`kubectl-nodewright.exe` on Windows). The current install script handles both archive layouts.
 
 ### Release archives
 
@@ -172,7 +175,7 @@ kubectl nodewright version --client-only
 
 ### Verify a release
 
-The OCI artifact carries the same evidence as the operator and agent images: a cosign signature and SLSA provenance on the index, and a CycloneDX SBOM and an OpenVEX document on each platform's manifest. See [Verify release signatures and attestations](../contributing/release-process.md#verify-release-signatures-and-attestations).
+The signed index carries SLSA provenance. Each platform manifest in the annotated format carries its own signature, CycloneDX SBOM and OpenVEX document. See [Verify release signatures and attestations](../contributing/release-process.md#verify-release-signatures-and-attestations).
 
 ## Usage Structure
 

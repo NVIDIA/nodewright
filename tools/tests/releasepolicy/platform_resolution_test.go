@@ -253,6 +253,15 @@ func TestPlatformResolutionFailsClosed(t *testing.T) {
 // every platform's own manifest, each from that platform's evidence file.
 func TestEveryPlatformGetsBothAttestations(t *testing.T) {
 	t.Parallel()
+	for _, sign := range []string{"true", "false"} {
+		t.Run("sign-platforms="+sign, func(t *testing.T) {
+			checkPlatformEvidence(t, sign)
+		})
+	}
+}
+
+func checkPlatformEvidence(t *testing.T, sign string) {
+	t.Helper()
 	bash := bashWithAssociativeArrays(t)
 	attest := loadAction(t, attestActionPath).Runs.Steps.named(t, "Attest per-platform SBOM and VEX")
 
@@ -279,6 +288,7 @@ func TestEveryPlatformGetsBothAttestations(t *testing.T) {
 		"SUBJECT_NAME="+testSubjectName,
 		"PLATFORM_DIGESTS="+strings.Join(pairs, " "),
 		"EVIDENCE_DIR="+evidence,
+		"SIGN_PLATFORMS="+sign,
 	)
 	if combined, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("attest step failed: %v\n%s", err, combined)
@@ -295,6 +305,9 @@ func TestEveryPlatformGetsBothAttestations(t *testing.T) {
 	for _, platform := range strings.Fields(cliPlatforms) {
 		slug := strings.ReplaceAll(platform, "/", "-")
 		subject := testSubjectName + "@" + digests[platform]
+		if sign == "true" && calls["sign --yes --new-bundle-format=true "+subject] != 1 {
+			t.Errorf("expected a signature for %s, got %s", subject, recorded)
+		}
 		for _, predicate := range []string{"cyclonedx", "openvex"} {
 			want := fmt.Sprintf("attest --yes --new-bundle-format=true --type %s --predicate %s/%s.%s.json %s",
 				predicate, evidence, slug, predicate, subject)
@@ -303,8 +316,12 @@ func TestEveryPlatformGetsBothAttestations(t *testing.T) {
 			}
 		}
 	}
-	if got, want := len(calls), 2*len(strings.Fields(cliPlatforms)); got != want {
-		t.Errorf("cosign was called %d distinct ways, want %d (two per platform):\n%s", got, want, recorded)
+	perPlatform := 2
+	if sign == "true" {
+		perPlatform++
+	}
+	if got, want := len(calls), perPlatform*len(strings.Fields(cliPlatforms)); got != want {
+		t.Errorf("cosign was called %d distinct ways, want %d:\n%s", got, want, recorded)
 	}
 }
 
@@ -426,6 +443,45 @@ func TestPlatformsInputIsAnOSArchList(t *testing.T) {
 				t.Errorf("validation failed without an ::error:: annotation:\n%s", combined)
 			}
 		})
+	}
+}
+
+func TestCLIVerificationRequiresEveryPlatformSignature(t *testing.T) {
+	t.Parallel()
+	bash := bashWithAssociativeArrays(t)
+	verify := loadAction(t, verifyActionPath).Runs.Steps.named(t, "Verify release subject")
+	dir := t.TempDir()
+	log := filepath.Join(dir, "cosign.log")
+	writeExecutable(t, filepath.Join(dir, "cosign"), fakeRecordingCosign)
+	writeExecutable(t, filepath.Join(dir, "timeout"), passthroughTimeout)
+	digests := distinctDigests(cliPlatforms)
+	var pairs []string
+	for _, platform := range strings.Fields(cliPlatforms) {
+		pairs = append(pairs, platform+"="+digests[platform])
+	}
+	cmd := exec.Command(bash, "-c", verify.Run)
+	cmd.Env = append(os.Environ(),
+		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"FAKE_COSIGN_LOG="+log,
+		"SUBJECT_NAME="+testSubjectName, "SUBJECT_DIGEST="+testIndexDigest,
+		"PLATFORM_DIGESTS="+strings.Join(pairs, " "), "VERIFY_PLATFORM_SIGNATURES=true",
+		"CERTIFICATE_IDENTITY_REGEXP=.*", "CERTIFICATE_OIDC_ISSUER=https://token.actions.githubusercontent.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("CLI verification: %v\n%s", err, out)
+	}
+	var verified []string
+	for line := range strings.Lines(string(readFile(t, log))) {
+		fields := strings.Fields(line)
+		if fields[0] == "verify" {
+			verified = append(verified, fields[len(fields)-1])
+		}
+	}
+	digests["index"] = testIndexDigest
+	for _, digest := range digests {
+		if !slices.Contains(verified, testSubjectName+"@"+digest) {
+			t.Errorf("missing signature check for %s in %v", digest, verified)
+		}
 	}
 }
 

@@ -108,7 +108,7 @@ jobs:
           # restated here so adding a platform cannot quietly skip validation.
           shopt -s nullglob
 
-          archives=(dist/*.tar.gz dist/*.zip)
+          archives=(dist/*.tar.gz)
           if [[ ${#archives[@]} -eq 0 ]]; then
             echo "::error::cli-release-build produced no archives in operator/dist/"
             exit 1
@@ -120,10 +120,8 @@ jobs:
 
           binary=""
           for archive in "${archives[@]}"; do
-            case "${archive}" in
-              *.tar.gz) mapfile -t entries < <(tar -tzf "${archive}") ;;
-              *.zip)    mapfile -t entries < <(unzip -Z1 "${archive}") ;;
-            esac
+            contents=$(tar -tzf "${archive}")
+            mapfile -t entries <<< "${contents}"
             if [[ ${#entries[@]} -ne 1 ]]; then
               echo "::error::${archive} should hold exactly one binary, found ${#entries[@]}: ${entries[*]-}"
               exit 1
@@ -156,8 +154,8 @@ jobs:
           # restating the platform matrix here where it could drift.
           for built in dist/*_"${VERSION}"_*; do
             case "${built}" in
-              *.tar.gz|*.zip) continue ;;
-              *.exe) want="${built%.exe}.zip" ;;
+              *.tar.gz) continue ;;
+              *.exe) want="${built%.exe}.tar.gz" ;;
               *)     want="${built}.tar.gz" ;;
             esac
             if [[ ! -f "${want}" ]]; then
@@ -177,42 +175,6 @@ jobs:
           done
           echo "binary=${binary}" >> "$GITHUB_OUTPUT"
           echo "Validated ${#archives[@]} archives, each holding '${binary}'"
-
-      # publish-oci pushes these exact binaries, one directory per platform,
-      # named the way kubectl discovers a plugin. Handing them over rather than
-      # rebuilding keeps the release archives and the OCI artifact the same
-      # bytes.
-      - name: Stage binaries for the OCI artifact
-        working-directory: operator
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          STAGE: ${{ runner.temp }}/cli-oci
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for built in dist/*_"${VERSION}"_*; do
-            case "${built}" in
-              *.tar.gz|*.zip) continue ;;
-            esac
-            # nodewright_<version>_<os>_<arch>[.exe]
-            platform="${built##*_"${VERSION}"_}"
-            platform="${platform%.exe}"
-            name=kubectl-nodewright
-            [[ "${built}" == *.exe ]] && name="${name}.exe"
-            mkdir -p "${STAGE}/${platform/_/-}"
-            cp "${built}" "${STAGE}/${platform/_/-}/${name}"
-          done
-          ls -R "${STAGE}"
-
-      - name: Retain staged binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cli-oci
-          path: ${{ runner.temp }}/cli-oci
-          if-no-files-found: error
-          # Artifact names are immutable within a run; a re-run of this job
-          # would otherwise fail here.
-          overwrite: true
 
       - name: Generate release notes
         id: release_notes
@@ -297,22 +259,12 @@ jobs:
           name: cli-dist
           path: |
             operator/dist/*.tar.gz
-            operator/dist/*.zip
             operator/dist/checksums.txt
           if-no-files-found: error
           overwrite: true
 
-  # Publishes the released binaries as an index,
-  # ghcr.io/nvidia/nodewright/cli:<version>, with one image manifest per
-  # platform whose single layer is a gzip tar holding the kubectl-nodewright
-  # binary. Each platform is a valid image, the layout Homebrew uses for its
-  # bottles, because scanners (grype, syft, Trivy) read only image layers: a raw
-  # binary layer is refused by syft and silently skipped by Trivy. artifactType
-  # still names the CLI, for catalogs that classify by it; scanners ignore it.
-  # It carries the evidence the images do, through the same actions: a
-  # signature and SLSA provenance on the index, a CycloneDX SBOM and an OpenVEX
-  # document on each platform manifest. The archives go on the GitHub Release,
-  # which github-release creates once this job succeeds.
+  # Reuse the exact release archives so each layer digest can be checked
+  # against checksums.txt, including on Windows.
   publish-oci:
     needs: release
     runs-on: ubuntu-latest
@@ -329,7 +281,6 @@ jobs:
       REGISTRY: ghcr.io
       IMAGE_NAME: ${{ github.repository }}
       VERSION: ${{ needs.release.outputs.version }}
-      ARTIFACT_TYPE: application/vnd.nvidia.nodewright.cli.v1
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -337,11 +288,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Download staged binaries
+      - name: Download release archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: cli-oci
-          path: ${{ runner.temp }}/cli-oci
+          name: cli-dist
+          path: ${{ runner.temp }}/cli-dist
 
       - name: Set up oras
         uses: ./.github/actions/setup-oras
@@ -358,67 +309,88 @@ jobs:
       - name: Push the CLI artifact index
         id: manifest
         env:
-          BINARIES: ${{ runner.temp }}/cli-oci
+          ARCHIVES: ${{ runner.temp }}/cli-dist
         run: |
           set -euo pipefail
           shopt -s nullglob
-
-          IMAGE_NAME=$(echo "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')
-          REGISTRY=$(echo "${REGISTRY}" | tr '[:upper:]' '[:lower:]')
-          repository="${REGISTRY}/${IMAGE_NAME}/cli"
-
-          # oras stamps each manifest with the push time unless told otherwise,
-          # so a re-run would publish new digests and move the version tag off
-          # the signed index. The tagged commit's time stands in for every
-          # timestamp, in the manifest, the config and the tar, so the same
-          # binaries always give the same manifests.
-          epoch="$(git log -1 --format=%ct "${GITHUB_SHA}")"
+          export LC_ALL=C
+          repository="${REGISTRY,,}/${IMAGE_NAME,,}/cli"
           created="$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "${GITHUB_SHA}")"
-          layers="${RUNNER_TEMP}/cli-layers"
+          work="${RUNNER_TEMP}/cli-manifests"
+          mkdir -p "${work}"
+          : > "${work}/entries.jsonl"
+          (cd "${ARCHIVES}" && shasum -a 256 -c --strict -q checksums.txt)
+
+          # Clients that resolve a single platform by digest never see the index.
+          jq -n --arg version "${VERSION}" --arg revision "${GITHUB_SHA}" --arg created "${created}" \
+            --arg source "https://github.com/${IMAGE_NAME}" '{
+              "com.nvidia.artifact.type": "application/vnd.nvidia.binary.v1",
+              "org.opencontainers.image.title": "NodeWright CLI",
+              "org.opencontainers.image.description": "kubectl plugin for managing NodeWright deployments",
+              "org.opencontainers.image.version": $version,
+              "org.opencontainers.image.revision": $revision,
+              "org.opencontainers.image.created": $created,
+              "org.opencontainers.image.source": $source,
+              "org.opencontainers.image.url": ($source + "/releases/tag/cli/" + $version),
+              "org.opencontainers.image.vendor": "NVIDIA",
+              "org.opencontainers.image.licenses": "Apache-2.0"
+            }' > "${work}/annotations.json"
 
           platforms=()
-          digests=()
-          for dir in "${BINARIES}"/*/; do
-            slug="$(basename "${dir}")"
-            platform="${slug/-//}"
-            files=("${dir}"*)
-            if [ "${#files[@]}" -ne 1 ]; then
-              echo "::error::${dir} should hold exactly one binary, found ${#files[@]}"
+          for archive in "${ARCHIVES}"/*.tar.gz; do
+            file="${archive##*/}"
+            slug="${file#nodewright_"${VERSION}"_}"
+            slug="${slug%.tar.gz}"
+            if [[ ! "${slug}" =~ ^[a-z0-9]+_[a-z0-9]+$ ]]; then
+              echo "::error::unexpected CLI archive ${file}"
               exit 1
             fi
-            file="$(basename "${files[0]}")"
+            executable=nodewright
+            if [[ ${slug} == windows_* ]]; then executable+=.exe; fi
+            if [[ "$(tar -tzf "${archive}")" != "${executable}" ]]; then
+              echo "::error::${file} must contain ${executable}"
+              exit 1
+            fi
+            diff_id="sha256:$(gzip -dc "${archive}" | sha256sum | cut -d' ' -f1)"
+            # Some scanners expect an explicit config and a history entry for
+            # each filesystem layer, even when the image has no entrypoint.
+            jq -n --arg os "${slug%_*}" --arg arch "${slug#*_}" --arg created "${created}" --arg diff "${diff_id}" \
+              '{os: $os, architecture: $arch, created: $created, config: {},
+                history: [{created: $created, created_by: "make cli-release-archives"}],
+                rootfs: {type: "layers", diff_ids: [$diff]}}' \
+              > "${work}/config.json"
 
-            # --mode because upload-artifact drops the executable bit, and the
-            # tar header is where it now travels to whoever extracts the layer.
-            mkdir -p "${layers}/${slug}"
-            tar --sort=name --mtime="@${epoch}" --owner=0 --group=0 --numeric-owner --mode=0755 \
-              --format=posix --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
-              -C "${dir}" -cf "${layers}/${slug}/layer.tar" "${file}"
-            diff_id="sha256:$(sha256sum "${layers}/${slug}/layer.tar" | cut -d' ' -f1)"
-            gzip -n -9 < "${layers}/${slug}/layer.tar" > "${layers}/${slug}/kubectl-nodewright.tar.gz"
-            # oras manifest index create reads each entry's platform from here.
-            jq -n --arg os "${platform%/*}" --arg arch "${platform#*/}" --arg created "${created}" --arg diff_id "${diff_id}" \
-              '{architecture: $arch, os: $os, created: $created, config: {}, rootfs: {type: "layers", diff_ids: [$diff_id]}}' \
-              > "${layers}/${slug}/config.json"
-
-            digest="$(cd "${layers}/${slug}" && timeout --foreground 300s oras push \
-              --artifact-type "${ARTIFACT_TYPE}" \
-              --config config.json:application/vnd.oci.image.config.v1+json \
-              --annotation "org.opencontainers.image.created=${created}" \
-              --format go-template='{{.digest}}' \
-              "${repository}" kubectl-nodewright.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip)"
-            echo "${platform} -> ${digest}"
-            platforms+=("${platform}")
-            digests+=("${digest}")
+            # Push explicit manifests so the registry receives plain image media
+            # types with the binary identity only in annotations.
+            config=$(timeout --foreground 120s oras blob push --descriptor \
+              --media-type application/vnd.oci.image.config.v1+json "${repository}" "${work}/config.json")
+            layer=$(timeout --foreground 300s oras blob push --descriptor \
+              --media-type application/vnd.oci.image.layer.v1.tar+gzip "${repository}" "${archive}")
+            jq -n --slurpfile meta "${work}/annotations.json" --arg path "${executable}" \
+              --argjson config "${config}" --argjson layer "${layer}" --arg file "${file}" '{
+                schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json",
+                annotations: ($meta[0] + {"com.nvidia.binary.path": $path}),
+                config: $config, layers: [$layer + {annotations: {"org.opencontainers.image.title": $file}}]
+              }' > "${work}/manifest.json"
+            timeout --foreground 120s oras manifest push --descriptor \
+              --media-type application/vnd.oci.image.manifest.v1+json "${repository}" "${work}/manifest.json" |
+              jq -e --slurpfile config "${work}/config.json" --arg path "${executable}" \
+                '{mediaType, digest, size, platform: ($config[0] | {os, architecture}),
+                  annotations: {"com.nvidia.binary.path": $path}}' >> "${work}/entries.jsonl"
+            platforms+=("${slug/_//}")
           done
-          if [ "${#platforms[@]}" -eq 0 ]; then
-            echo "::error::no staged binaries found under ${BINARIES}"
+          if [[ ${#platforms[@]} -eq 0 ]]; then
+            echo "::error::no CLI archives found"
             exit 1
           fi
 
-          timeout --foreground 120s oras manifest index create "${repository}:${VERSION}" "${digests[@]}"
-
-          echo "subject-name=${REGISTRY}/${IMAGE_NAME}/cli" >> "$GITHUB_OUTPUT"
+          jq -s --slurpfile meta "${work}/annotations.json" '{
+            schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json",
+            annotations: $meta[0], manifests: .
+          }' "${work}/entries.jsonl" > "${work}/index.json"
+          timeout --foreground 120s oras manifest push --media-type application/vnd.oci.image.index.v1+json \
+            "${repository}:${VERSION}" "${work}/index.json"
+          echo "subject-name=${repository}" >> "$GITHUB_OUTPUT"
           echo "platforms=${platforms[*]}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve CLI index digest
@@ -428,13 +400,14 @@ jobs:
           image: ${{ steps.manifest.outputs.subject-name }}
           tag: ${{ env.VERSION }}
 
-      - name: Sign CLI index and attach per-platform SBOM and VEX
+      - name: Sign CLI index and platform manifests and attach per-platform SBOM and VEX
         id: attest
         uses: ./.github/actions/cosign-attest-multiplatform
         with:
           subject-name: ${{ steps.manifest.outputs.subject-name }}
           index-digest: ${{ steps.digest.outputs.digest }}
           platforms: ${{ steps.manifest.outputs.platforms }}
+          sign-platforms: "true"
 
       - name: Attest CLI provenance
         uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
@@ -449,6 +422,7 @@ jobs:
           subject-name: ${{ steps.manifest.outputs.subject-name }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           platform-digests: ${{ steps.attest.outputs.platform-digests }}
+          verify-platform-signatures: "true"
           certificate-identity-regexp: ^https://github.com/${{ github.repository }}/\.github/workflows/cli-release\.yaml@refs/tags/cli/.*$
 
       # latest tracks the newest stable release, so an RC or a patch on an older
@@ -549,6 +523,7 @@ jobs:
           subject-name: ${{ env.NGC_IMAGE }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           platform-digests: ${{ needs.publish-oci.outputs.platform-digests }}
+          verify-platform-signatures: "true"
           certificate-identity-regexp: ^https://github.com/${{ github.repository }}/\.github/workflows/cli-release\.yaml@refs/tags/cli/.*$
 
   # The GitHub Release goes out last. Its notes send users to the install
@@ -619,7 +594,6 @@ jobs:
           prerelease: ${{ needs.release.outputs.prerelease }}
           files: |
             dist/*.tar.gz
-            dist/*.zip
             dist/checksums.txt
           body: |
             ## NodeWright CLI ${{ needs.release.outputs.version }}
@@ -634,7 +608,7 @@ jobs:
             curl -sSfL https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/scripts/install-cli.sh | sh -s -- --version ${{ needs.release.outputs.version }}
             ```
 
-            Or pull your platform's layer with oras and extract it, for example `oras pull --platform linux/amd64 ghcr.io/nvidia/nodewright/cli:${{ needs.release.outputs.version }} && tar -xzf kubectl-nodewright.tar.gz`.
+            Or pull your platform's layer with oras and extract it, for example `oras pull --platform linux/amd64 ghcr.io/nvidia/nodewright/cli:${{ needs.release.outputs.version }} && tar -xzf ${{ needs.release.outputs.linux_amd64_archive }}`.
 
             Alternatively, download and extract the appropriate archive for your platform.
             The binary must be named `kubectl-${{ needs.release.outputs.binary }}` for kubectl to discover it as a plugin.
