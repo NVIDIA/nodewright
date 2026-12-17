@@ -6849,10 +6849,10 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 		}
 	}
 
-	// nodeAt returns a node whose tuning package, for the named NodeWright, is complete at stage.
-	nodeAt := func(nodeName, nodeWright string, stage v1alpha1.Stage, status v1alpha1.Status) *corev1.Node {
+	// nodeAt returns a node whose tuning package, for the auto-tainting NodeWright, is complete at stage.
+	nodeAt := func(nodeName string, stage v1alpha1.Stage, status v1alpha1.Status) *corev1.Node {
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Annotations: versionStamps()}}
-		sn, err := wrapper.NewSkyhookNodeOnly(node, nodeWright)
+		sn, err := wrapper.NewSkyhookNodeOnly(node, name)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(sn.Upsert(v1alpha1.PackageRef{Name: "tuning", Version: "1.0.0"}, "ghcr.io/org/tuning", v1alpha1.StateComplete, stage, 0, "")).To(Succeed())
 		sn.SetStatus(status)
@@ -6901,9 +6901,9 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 	It("processes the other nodes when a rebooted node cannot be re-tainted, and retries it soon", func() {
 		// Both nodes are mid-rollout in the same batch, with apply done and config next. Neither is
 		// new, so only the reboot re-taint writes a taint.
-		pretainted := nodeAt("pretainted", name, v1alpha1.StageApply, v1alpha1.StatusInProgress)
+		pretainted := nodeAt("pretainted", v1alpha1.StageApply, v1alpha1.StatusInProgress)
 		pretainted.Spec.Taints = []corev1.Taint{runtimeRequired}
-		denied := nodeAt("denied", name, v1alpha1.StageApply, v1alpha1.StatusInProgress)
+		denied := nodeAt("denied", v1alpha1.StageApply, v1alpha1.StatusInProgress)
 		denied.Status.NodeInfo.BootID = "boot-after"
 
 		_, base, results, reconcileErrs := reconcileWith(true, pretainted, denied)
@@ -6926,7 +6926,7 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 	})
 
 	It("retries a pending reboot's taint at the pending interval when the pass is otherwise idle", func() {
-		denied := nodeAt("denied", name, v1alpha1.StageConfig, v1alpha1.StatusComplete)
+		denied := nodeAt("denied", v1alpha1.StageConfig, v1alpha1.StatusComplete)
 		denied.Status.NodeInfo.BootID = "boot-after"
 		sn, err := wrapper.NewSkyhookNodeOnly(denied, plainName)
 		Expect(err).ToNot(HaveOccurred())
@@ -6944,7 +6944,7 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 		// behind it has its package to apply there, as a reboot reset leaves it. With the
 		// auto-tainting one complete, the plain one is free to start, and only the exclusion keeps it
 		// off the untainted node.
-		denied := nodeAt("denied", name, v1alpha1.StageConfig, v1alpha1.StatusComplete)
+		denied := nodeAt("denied", v1alpha1.StageConfig, v1alpha1.StatusComplete)
 		denied.Status.NodeInfo.BootID = "boot-after"
 
 		_, base, _, reconcileErrs := reconcileWith(true, denied)
@@ -6961,7 +6961,7 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 		// the auto-tainting one stays complete while its taint is denied, so only the hold keeps the
 		// plain one from starting on the untainted node.
 		plainRebooted = true
-		denied := nodeAt("denied", name, v1alpha1.StageConfig, v1alpha1.StatusComplete)
+		denied := nodeAt("denied", v1alpha1.StageConfig, v1alpha1.StatusComplete)
 		denied.Status.NodeInfo.BootID = "boot-after"
 		sn, err := wrapper.NewSkyhookNodeOnly(denied, plainName)
 		Expect(err).ToNot(HaveOccurred())
