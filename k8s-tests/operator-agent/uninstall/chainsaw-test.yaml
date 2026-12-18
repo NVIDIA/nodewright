@@ -42,6 +42,7 @@ spec:
     - script:
         content: |
           ## clean up from prior runs
+          ## chainsaw-lint: non-gating
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/uninstall-agent-operator || true" ".*" 2
           ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/uninstall-agent-operator || true" ".*" 2
     - apply:

@@ -114,6 +114,41 @@ restarts) that a matrix over every supported version would not pay for itself.
 This row is the longest in the matrix and exceeds the ~18 min per-row target the
 pools are sized against.
 
+## Script blocks in `operator-agent` scenarios
+
+Chainsaw runs a `script:` op's `content` as `sh -c`, so the op takes the exit status of the last command only. In a block with several `check_node.sh` calls and no `set -e`, every check above the last one is decorative. With `set -e` the block gates on all of them but stops at the first failure, so when two checks would both fail only the first is reported.
+
+Two rules keep the suite honest, and `make chainsaw-script-lint` (the `meta-lint` job in `lint-ci.yaml`, so every pull request) enforces the first one over `k8s-tests/operator-agent/`:
+
+- **A block with more than one command starts with `set -e`.** Comments and blank lines before it are fine. A block with a single command needs nothing, and neither does a list such as `a && b`, which counts as one command.
+- **Assertions are one check per `script:` op, each with `continueOnError: true`.** The step still fails, but the next check still runs, so every failing check is reported and none of them hides the diagnostic that tells two failures apart. Each op is a single command, so `set -e` is moot there. A variable shared by several checks is written out in each, since every op is its own shell.
+
+```yaml
+- script:
+    content: |
+      ../check_node.sh kind-worker "ls /var/lib/skyhook/pkg/flags" "START"
+  continueOnError: true
+- script:
+    content: |
+      ../check_node.sh kind-worker "ls /var/lib/skyhook/pkg/history" "shellscript.json"
+  continueOnError: true
+```
+
+Setup and precondition blocks, where a failure makes every later op meaningless, keep `set -e` and fail the step at once instead.
+
+A block that is deliberately best-effort, such as the cleanup that runs before a scenario and in `finally`, opts out with a comment line anywhere in the block:
+
+```yaml
+- script:
+    content: |
+      ## clean up from prior runs
+      ## chainsaw-lint: non-gating
+      ../check_node.sh kind-worker "rm -rf /var/log/skyhook/pkg || true" ".*" 2
+      ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/pkg || true" ".*" 2
+```
+
+The marker must be a shell comment; the same text inside a quoted string does not count. Only `k8s-tests/operator-agent/` is checked by default. The other chainsaw suites predate the rule and have many multi-command blocks of their own; `python3 scripts/lint-chainsaw-scripts.py <path>` lints any file or directory, and the unit tests run with `make chainsaw-script-lint-test`. Both need PyYAML.
+
 ## Adding a new pool
 
 Three-file change, no branch-protection edits:

@@ -42,6 +42,7 @@ env:
   LYCHEE_VERSION: 0.21.0
   LYCHEE_SHA256: a06547250f10021dcafc6ed5bb20fca75835b65711745b63cfdda34c29ff6a73
   YAMLLINT_VERSION: 1.38.0
+  PYYAML_VERSION: 6.0.3
 
 jobs:
   meta-lint:
@@ -62,6 +63,14 @@ jobs:
       - name: Check the agent rules and the agent guide index
         if: always()
         run: make agent-rules-check
+      - name: Test the chainsaw script lint
+        if: always()
+        run: |
+          pip install --user --quiet "pyyaml==${PYYAML_VERSION}"
+          make chainsaw-script-lint-test
+      - name: Lint chainsaw script blocks
+        if: always()
+        run: make chainsaw-script-lint
       - name: actionlint (workflow files)
         if: always()
         run: |

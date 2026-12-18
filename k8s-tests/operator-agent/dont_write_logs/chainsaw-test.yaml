@@ -36,6 +36,7 @@ spec:
     - script:
         content: |
           ## clean up any logs from prior runs
+          ## chainsaw-lint: non-gating
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/dont-write-logs-agent-operator || true" ".*" 2
           ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/dont-write-logs-agent-operator || true" ".*" 2
     - apply:
