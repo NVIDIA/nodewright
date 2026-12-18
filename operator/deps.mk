@@ -58,7 +58,7 @@ KUSTOMIZE_VERSION ?= v5.8.3
 # renovate: datasource=go depName=sigs.k8s.io/controller-tools
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 # renovate: datasource=go depName=github.com/boumenot/gocover-cobertura
-GOCOVER_VERSION ?= v1.5.0
+GOCOVER_VERSION ?= v1.6.0
 # renovate: datasource=go depName=github.com/onsi/ginkgo/v2
 GINKGO_VERSION ?= v2.37.0
 # renovate: datasource=go depName=github.com/vektra/mockery/v3
