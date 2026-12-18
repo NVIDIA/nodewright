@@ -39,6 +39,21 @@
           "additionalProperties": {"$ref": "#/definitions/packagePolicyAllowRule"}
         }
       }
+    },
+    "runtimeRequired": {
+      "description": "Runtime-required settings that are not operator env. Closed schema: an unknown key is an error, so a misspelt key cannot leave the gate silently off.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "taintAtRegistration": {
+          "description": "Apply the runtime-required taint at node registration through a MutatingAdmissionPolicy. Requires Kubernetes 1.36 or newer when enabled. See docs/user-guide/runtime-required.md.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"}
+          }
+        }
+      }
     }
   },
   "definitions": {
