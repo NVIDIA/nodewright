@@ -1722,6 +1722,13 @@ spec:
             echo "the policy does not require the operator's finalizer '$finalizer'"
             exit 1
           }
+          ## A NodeWright keeps the operator's finalizer while its uninstall
+          ## packages run, so the finalizer condition alone admits one that is
+          ## being deleted.
+          grep -qF '!has(params.metadata.deletionTimestamp)' /tmp/rendered.yaml || {
+            echo "the policy does not skip a NodeWright that is being deleted"
+            exit 1
+          }
           ## The binding shares the policy's name, so check it textually: chainsaw's
           ## offline assert picks the first document with the expected name.
           grep -q '^kind: MutatingAdmissionPolicyBinding$' /tmp/rendered.yaml &&

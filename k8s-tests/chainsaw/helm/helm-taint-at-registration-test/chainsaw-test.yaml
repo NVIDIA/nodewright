@@ -56,9 +56,34 @@ spec:
               sleep 2
             done
           done
+    ## Stop the operator before deleting tar-deleting, so it keeps the
+    ## operator's finalizer as a NodeWright does while its uninstall packages
+    ## run. With no packages, the operator would drop the finalizer at once,
+    ## and the finalizer condition, not the deletion guard, would leave the
+    ## node untainted.
+    - script:
+        content: |
+          set -e
+          sel=app.kubernetes.io/instance=taint-at-registration,control-plane=controller-manager
+          deploy=$(kubectl -n nodewright get deployment -l "$sel" -o name)
+          kubectl -n nodewright annotate "$deploy" --overwrite \
+            e2e.nodewright.nvidia.com/replicas="$(kubectl -n nodewright get "$deploy" -o jsonpath='{.spec.replicas}')"
+          kubectl -n nodewright scale "$deploy" --replicas=0
+          i=0
+          until [ -z "$(kubectl -n nodewright get pod -l "$sel" -o name)" ]; do
+            i=$((i + 1))
+            [ "$i" -lt 60 ] || { echo "the operator pods never went away"; exit 1; }
+            sleep 2
+          done
           kubectl delete nodewright tar-deleting --wait=false
+          [ -n "$(kubectl get nodewright tar-deleting -o jsonpath='{.metadata.deletionTimestamp}')" ] &&
+            kubectl get nodewright tar-deleting -o jsonpath='{.metadata.finalizers}' | grep -qF 'nodewright.nvidia.com/nodewright' || {
+            echo "tar-deleting is not being deleted with the operator's finalizer on"
+            exit 1
+          }
     ## The policy reads NodeWrights from the apiserver's own cache, so wait
-    ## until it has seen one created after every other change above.
+    ## until it has seen one created after every other change above. The
+    ## operator is stopped, so the probe carries its finalizer from the start.
     - script:
         content: |
           set -e
@@ -67,6 +92,8 @@ spec:
           kind: NodeWright
           metadata:
             name: tar-probe
+            finalizers:
+            - nodewright.nvidia.com/nodewright
           spec:
             runtimeRequired: true
             autoTaintNewNodes: true
@@ -116,9 +143,24 @@ spec:
           deleting-nodewright;{"taint-at-registration-deleting":"yes"};{};[];|
           CASES
           exit $failed
+    - script:
+        content: |
+          set -e
+          sel=app.kubernetes.io/instance=taint-at-registration,control-plane=controller-manager
+          deploy=$(kubectl -n nodewright get deployment -l "$sel" -o name)
+          kubectl -n nodewright scale "$deploy" \
+            --replicas="$(kubectl -n nodewright get "$deploy" -o jsonpath='{.metadata.annotations.e2e\.nodewright\.nvidia\.com/replicas}')"
+          kubectl -n nodewright rollout status "$deploy" --timeout=180s
     cleanup:
     - script:
         content: |
+          sel=app.kubernetes.io/instance=taint-at-registration,control-plane=controller-manager
+          deploy=$(kubectl -n nodewright get deployment -l "$sel" -o name)
+          replicas=$(kubectl -n nodewright get "$deploy" -o jsonpath='{.metadata.annotations.e2e\.nodewright\.nvidia\.com/replicas}')
+          if [ -n "$replicas" ]; then
+            kubectl -n nodewright scale "$deploy" --replicas="$replicas"
+            kubectl -n nodewright rollout status "$deploy" --timeout=180s || true
+          fi
           kubectl get nodes -o name | grep '^node/tar-' | xargs -r kubectl delete --wait=false
           kubectl patch nodewright tar-deleting --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]' 2>/dev/null || true
           kubectl delete nodewright tar-deleting tar-probe --ignore-not-found --timeout=120s
