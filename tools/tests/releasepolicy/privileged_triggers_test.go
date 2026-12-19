@@ -60,7 +60,9 @@ const tokenExpression = "${{ secrets.GITHUB_TOKEN }}"
 // accidental edit, not a deliberate one.
 const workflowRunTrigger = "workflow_run"
 
-var triggeringRunNames = []string{"github.event.workflow_run.head_", "github.event.workflow_run.pull_requests"}
+// Expressions reach a property by `.name` or `['name']` and ignore case, so
+// both spellings of each segment count.
+var triggeringRunName = regexp.MustCompile(`(?i)\bgithub(\.event|\[\s*'event'\s*\])(\.workflow_run|\[\s*'workflow_run'\s*\])(\.(head_|pull_requests)|\[\s*'(head_|pull_requests))`)
 
 // checkoutTargets are the actions/checkout inputs that pick what is checked out.
 var checkoutTargets = []string{"ref", "repository"}
@@ -155,12 +157,7 @@ func workflowRunViolations(w Workflow) []string {
 }
 
 func namesTriggeringRun(text string) bool {
-	for _, name := range triggeringRunNames {
-		if strings.Contains(text, name) {
-			return true
-		}
-	}
-	return false
+	return triggeringRunName.MatchString(text)
 }
 
 func allowedPrivilegedAction(uses string) bool {
@@ -358,6 +355,24 @@ jobs:
       ref: ${{ github.event.workflow_run.head_sha }}
 `,
 			want: 1,
+		},
+		{
+			name: "workflow_run naming the triggering head by index",
+			workflow: `
+on: workflow_run
+jobs:
+  build:
+    steps:
+      - run: git fetch origin "${{ github.event.workflow_run['head_sha'] }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ github['event']['workflow_run']['head_branch'] }}
+  reuse:
+    uses: ./.github/workflows/build.yaml
+    with:
+      ref: ${{ github.event.workflow_run[ 'pull_requests' ][0].head.sha }}
+`,
+			want: 3,
 		},
 		{
 			name: "script that evaluates text",
