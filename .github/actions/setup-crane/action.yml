@@ -34,7 +34,7 @@ runs:
         CRANE_VERSION: "0.22.1"
         CRANE_SHA256_AMD64: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
         CRANE_SHA256_ARM64: 898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
-      run: |
+      run: |  # zizmor: ignore[github-env] appends a fixed install directory
         set -euo pipefail
 
         # go-containerregistry names its amd64 asset Linux_x86_64, not

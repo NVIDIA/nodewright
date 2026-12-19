@@ -89,7 +89,7 @@ jobs:
           GIT_SHA=$(git rev-parse --short ${{ github.sha }})
           echo "git-sha=${GIT_SHA}" >> "$GITHUB_OUTPUT"
 
-          case ${{ github.ref_type }} in
+          case "${GITHUB_REF_TYPE}" in
             branch)
               # The last release tag plus the current git sha
               AGENT_VERSION=$(git tag --list 'agent/*' --sort=-v:refname | head -n 1 | cut -d/ -f2)+${GIT_SHA}
@@ -100,12 +100,12 @@ jobs:
             tag)
               # The version part of the tag. latest is not in this list: the
               # create-manifest job moves it only for the newest stable release.
-              AGENT_VERSION=$(echo "${{ github.ref_name }}" | cut -f 2 -d /)
+              AGENT_VERSION=$(echo "${GITHUB_REF_NAME}" | cut -f 2 -d /)
               AGENT_IMAGE_TAG="${AGENT_VERSION}"
               TAGS="${GIT_SHA} ${AGENT_VERSION}"
               ;;
             *)
-              echo "Unknown ref type ${{ github.ref_type }}"
+              echo "Unknown ref type ${GITHUB_REF_TYPE}"
               exit 1
               ;;
           esac
@@ -124,7 +124,8 @@ jobs:
       # Named on the mirror directly: the runner pulls a job container before
       # any step runs, so the Docker Hub mirror action cannot cover it, and an
       # anonymous Docker Hub pull here hits the shared per-IP rate limit.
-      image: mirror.gcr.io/library/ubuntu:latest
+      # Bumped by hand: no updater reads a job container's digest.
+      image: mirror.gcr.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     steps:
       - name: Install test dependencies
         run: |
@@ -135,6 +136,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
+        # zizmor: ignore[cache-poisoning] This job builds no release artifact, so a poisoned cache cannot reach one.
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: agent/go.mod
@@ -160,6 +162,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
+        # zizmor: ignore[cache-poisoning] This job builds no release artifact, so a poisoned cache cannot reach one.
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: agent/go.mod
@@ -581,6 +584,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
+        # zizmor: ignore[cache-poisoning] This job builds no release artifact, so a poisoned cache cannot reach one.
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: operator/go.mod

@@ -9,7 +9,7 @@ paths:
 
 - `tools/cmd/openvex`: binds `.openvex.json` to a platform digest and validates it against the OpenVEX v0.2.0 contract.
 - `tools/cmd/agentrules`: validates the rule files in `.claude/rules/` and keeps the index in `.claude/CLAUDE.md` in step with them (`make agent-rules-index`, `make agent-rules-check` from the repository root).
-- `tools/tests/releasepolicy`: a nested module pinning the release evidence policy.
+- `tools/tests/releasepolicy`: a nested module pinning the release evidence policy, and the rules that keep workflows on `pull_request_target`, `issue_comment` or `workflow_run` from naming pull request input in their steps.
 
 ## Rules
 

@@ -33,6 +33,7 @@ name: Issue Triage
 on:
   issues:
     types: [opened, reopened, labeled, unlabeled, assigned]
+  # zizmor: ignore[dangerous-triggers] Only reads the event payload and calls the GitHub API; never runs pull request input.
   issue_comment:
     types: [created]
   workflow_dispatch: {}

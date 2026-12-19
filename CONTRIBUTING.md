@@ -149,6 +149,12 @@ Before changing `.github/renovate.json5`, run `make renovate-config-check`. The 
 
 Renovate uses the repository's `GITHUB_TOKEN`, not a PAT or GitHub App. GitHub therefore holds CI runs from Renovate-created pull requests for maintainer approval before they start.
 
+### Changing workflows
+
+Before changing anything under `.github/workflows/` or `.github/actions/`, run `make workflow-audit`. It runs [zizmor](https://docs.zizmor.sh/), pinned in the root `Makefile`, with the flags Lint CI uses, and needs a container runtime. It fails on medium- and high-severity findings, such as pull request text expanded into a script or a dangerous trigger. Audits that report hygiene rather than an attack path are off in [`.github/zizmor.yml`](.github/zizmor.yml). When a finding is acceptable where it stands, ignore it inline with `# zizmor: ignore[<audit>]` and a sentence saying why.
+
+Workflows triggered by `pull_request_target` or `issue_comment` run with a write-scoped token and the repository's secrets, even when a fork opens the pull request or posts the comment. They may only read the event payload and call the GitHub API: no `run:` steps, no checkout, no reusable workflows, no action other than `actions/github-script` and `actions/labeler`, no expression in an action input except `${{ secrets.GITHUB_TOKEN }}`, and no `exec`, `child_process`, `require(`, `import(`, `eval(` or `Function(` in a script. Pass pull request text to a script through `env:` and read it from `process.env`, where it stays data. Workflows triggered by `workflow_run` also hold that token and those secrets, and the run that triggers them may have come from a fork's pull request: they may run steps, but they check out only a literal ref, and no step input, `run:` body or reusable workflow input may name the triggering run's head or pull requests (`github.event.workflow_run.head_*`, `github.event.workflow_run.pull_requests`) directly. A test in `tools/tests/releasepolicy` enforces both rules, so Tools CI fails if a change breaks them; it reads what a step names, so a value passed through `env:` is not traced. GitHub also blocks `pull_request_target` on public repositories by default, so a new workflow on that trigger fails to start until a repository admin adds its path to the repository's Actions policy.
+
 ### How your pull request gets reviewed
 
 - **Reviewers are assigned automatically** from [`.github/CODEOWNERS`](.github/CODEOWNERS) based on the paths you touched. You do not need to find a reviewer yourself.

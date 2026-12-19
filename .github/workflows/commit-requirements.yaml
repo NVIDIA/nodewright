@@ -22,6 +22,7 @@ name: Commit Requirements
 # metadata through the API.
 
 on:
+  # zizmor: ignore[dangerous-triggers] Only reads the event payload and calls the GitHub API; never runs pull request input.
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
 

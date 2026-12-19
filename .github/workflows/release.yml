@@ -257,7 +257,7 @@ jobs:
       - name: Log in to ghcr.io
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" \
-            | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+            | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 
       # cosign reads ~/.docker/config.json; helm registry login writes its own
       # config so cosign can't see those creds. Authenticate docker too so the

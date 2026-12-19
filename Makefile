@@ -25,6 +25,9 @@ RENOVATE_IMAGE := ghcr.io/renovatebot/renovate:44@sha256:e6b93e709ca64495ab93073
 # with the release gate and the scheduled scan.
 GRYPE_IMAGE := anchore/grype:v0.118.0@sha256:8a93fc48da96bd6ec5981279d099b69de11541dc68fdf222fb9161f8ff284af7
 
+# Bumped by hand: nothing updates this pin.
+ZIZMOR_IMAGE := ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+
 
 .PHONY: help
 help: ## Display this help.
@@ -81,6 +84,18 @@ vuln-scan: ## Scan IMAGE (and PLATFORM, for an index) with the release gate's se
 		$(if $(PLATFORM),-e GRYPE_PLATFORM=$(PLATFORM)) \
 		$(GRYPE_IMAGE) \
 		"$(IMAGE)" --config .grype.yaml --vex .openvex.json --only-fixed --fail-on high
+
+# Offline, so the result depends only on the checkout. --min-severity=medium
+# keeps findings such as pull request text expanded into a script, which zizmor
+# rates high, and drops expansions of a workflow's own step outputs, which it
+# rates low.
+.PHONY: workflow-audit
+workflow-audit: ## Audit GitHub Actions workflows and actions for security issues with zizmor (.github/zizmor.yml).
+	$(DOCKER_CMD) run --rm \
+		-v "$(CURDIR):/repo:ro" \
+		-w /repo \
+		$(ZIZMOR_IMAGE) \
+		--offline --strict-collection --min-severity=medium .
 
 ##@ Formatting
 

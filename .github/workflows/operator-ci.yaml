@@ -160,6 +160,7 @@ jobs:
           fetch-tags: true
           fetch-depth: 0
       - name: Setup Go
+        # zizmor: ignore[cache-poisoning] This job builds no release artifact, so a poisoned cache cannot reach one.
         uses: actions/setup-go@v7.1.0
         with:
           go-version-file: operator/go.mod
@@ -287,6 +288,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Setup Go
+        # zizmor: ignore[cache-poisoning] This job builds no release artifact, so a poisoned cache cannot reach one.
         uses: actions/setup-go@v7.1.0
         with:
           go-version-file: operator/go.mod
@@ -350,17 +352,17 @@ jobs:
           export GIT_SHA=$(git rev-parse --short ${{ github.sha }})
           echo "git-sha=${GIT_SHA}" >> $GITHUB_OUTPUT
           
-          case ${{ github.ref_type }} in
+          case "${GITHUB_REF_TYPE}" in
             branch)
                 export VERSION=$(git tag --list 'operator*' --sort=-v:refname | head -n 1 | cut -d/ -f2)+${GIT_SHA}
                 TAGS="${GIT_SHA} $(echo "${VERSION}" | tr + -)"
                 ;;
             tag)
-                export VERSION=$(echo "${{ github.ref_name }}" | cut -f 2 -d /)
+                export VERSION=$(echo "${GITHUB_REF_NAME}" | cut -f 2 -d /)
                 TAGS="${GIT_SHA} ${VERSION}"
                 ;;
             *)
-                echo "Unknown ref type: ${{ github.ref_type }}"
+                echo "Unknown ref type: ${GITHUB_REF_TYPE}"
                 exit 1
                 ;;
           esac
