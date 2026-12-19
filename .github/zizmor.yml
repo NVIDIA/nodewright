@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# zizmor gates merge on the audits that find a way to run code or reach
+# secrets; the audits turned off below report hygiene, not an attack path. A
+# finding that is acceptable where it stands is ignored inline, next to the
+# code, with the reason.
+rules:
+  # A third-party action referenced by tag runs whatever its owner moves the
+  # tag to, so a new one must be pinned by SHA. GitHub's own actions/* stay on
+  # major tags on purpose. The other entries are the tag references that predate
+  # this check, allowed so the check could start; pin one and remove its entry.
+  # An entry allows its action at any tag, not only the one in use today.
+  unpinned-uses:
+    config:
+      policies:
+        "actions/*": ref-pin
+        "agenthunt/conventional-commit-checker-action": ref-pin
+        "azure/setup-helm": ref-pin
+        "bridgecrewio/checkov-action": ref-pin
+        "coverallsapp/github-action": ref-pin
+        "docker/login-action": ref-pin
+        "docker/setup-buildx-action": ref-pin
+        "docker/setup-qemu-action": ref-pin
+        "dorny/paths-filter": ref-pin
+        "helm/kind-action": ref-pin
+        "peter-evans/create-pull-request": ref-pin
+        "softprops/action-gh-release": ref-pin
+        "*": hash-pin
+  # Asks for the newer `$/` syntax in place of `./` for this repository's own
+  # actions and workflows: a spelling change with no security effect.
+  self-repository:
+    disable: true
+  # Flags apt-get and pip installs in run steps.
+  adhoc-packages:
+    disable: true
+  # Flags actions whose tool the runner image already ships.
+  superfluous-actions:
+    disable: true

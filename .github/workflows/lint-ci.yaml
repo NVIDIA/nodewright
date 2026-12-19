@@ -73,6 +73,9 @@ jobs:
           # workflows have many SC2086/SC2155/etc. warnings that are
           # tracked separately; this PR's scope is structural lint only.
           /tmp/actionlint -color -shellcheck=
+      - name: zizmor (workflow security)
+        if: always()
+        run: make workflow-audit
       - name: yamllint
         if: always()
         run: |

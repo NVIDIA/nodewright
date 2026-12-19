@@ -69,7 +69,7 @@ runs:
         MIRROR: ${{ inputs.mirror }}
         IMAGES: ${{ inputs.images }}
         QEMU: ${{ inputs.qemu }}
-      run: |
+      run: |  # zizmor: ignore[github-env] writes an action input, never event data
         set -euo pipefail
 
         # Every path below falls back to Docker Hub when the mirror misses:

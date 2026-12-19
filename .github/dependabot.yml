@@ -30,6 +30,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    # Holds an action release back for a week, so a hijacked release can be
+    # pulled upstream before it lands here.
+    cooldown:
+      default-days: 7
     # One weekly PR for every action bump instead of one PR per action.
     groups:
       github-actions:
