@@ -107,11 +107,11 @@ If the policy cannot be evaluated, a node registers untainted and the operator t
 
 A node the policy taints is handled exactly like one that joined with `--register-with-taints`, including where nothing removes the taint. The taint comes off when the runtime-required NodeWrights that select the node complete on it, or when the deletion of the last one releases the nodes it saw. So a node keeps the taint, as a pre-tainted node would, if it stops being selected first: a label it registered with changes, or a NodeWright's selector is edited. The same is true of a node that registers while its only NodeWright is being deleted. Remove the taint by hand, for the default key: `kubectl taint node <node> nodewright.nvidia.com:NoSchedule-`.
 
-**Changing `runtimeRequiredTaint` with the policy on.** The operator removes, and package pods tolerate, only the configured taint and the legacy `skyhook.nvidia.com` one. A node still carrying the old key after the change is never released, and its packages cannot run there. During an upgrade or rollback the policy can also go on stamping the old key after the operator has switched. Change it in this order:
+**Changing `runtimeRequiredTaint` with the policy on.** The operator removes, and package pods tolerate, only the configured taint and the legacy `skyhook.nvidia.com` one. A node still carrying the old key after the change is never released, and its packages cannot run there. Until the change is complete, the policy, the operator's own `autoTaintNewNodes` and any provisioning that pre-taints nodes can all still add the old key, so clear it after the change, not before:
 
-1. Turn the policy off (`runtimeRequired.taintAtRegistration.enabled: false`), so nothing stamps the old key any more. Move any provisioning that pre-taints nodes with the old key to the new one as well.
-1. Clear the old key from every node. Either let the runtime-required NodeWrights complete on the nodes still carrying it, which removes it, or remove it by hand, which lets workloads schedule there before their packages finish. To list them: `kubectl get nodes -o 'custom-columns=NAME:.metadata.name,TAINTS:.spec.taints[*].key' | grep '<old-key>'`. To remove it: `kubectl taint node <node> <old-key>:<effect>-`.
-1. Change `runtimeRequiredTaint`.
+1. Turn the policy off (`runtimeRequired.taintAtRegistration.enabled: false`).
+1. Change `runtimeRequiredTaint`, and move any provisioning that pre-taints nodes to the new taint in the same step.
+1. Once the operator's rollout has finished, nothing adds the old key any more. Find the nodes still carrying it: `kubectl get nodes -o 'custom-columns=NAME:.metadata.name,TAINTS:.spec.taints[*].key' | grep '<old-key>'`. On each one, add the new taint and then remove the old one, so the node stays gated while its packages run: `kubectl taint node <node> <new-key>=<new-value>:<new-effect> --overwrite`, then `kubectl taint node <node> <old-key>:<old-effect>-`.
 1. Turn the policy back on.
 
 Only the legacy key is exempt, while the operator keeps recognising it: see [Taint key rename](#taint-key-rename-skyhooknvidiacom---nodewrightnvidiacom).
