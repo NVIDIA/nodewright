@@ -19,6 +19,7 @@ name: Welcome First-Time Contributors
 on:
   issues:
     types: [opened]
+  # zizmor: ignore[dangerous-triggers] Only reads the event payload and calls the GitHub API; never runs pull request input.
   pull_request_target:
     types: [opened]
   workflow_dispatch: {}
