@@ -14,8 +14,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Sourced by chainsaw-test.yaml.
-
 TAINT_KEY=registration-gate.example.com
 MARKER='nodewright\.nvidia\.com/autoTaint_registration-gate\.example\.com'
 

@@ -1,13 +1,13 @@
 {{- if dig "taintAtRegistration" "enabled" false (.Values.runtimeRequired | default dict) }}
 {{- $kube := .Capabilities.KubeVersion.Version }}
 {{- /*
-Fail rather than render nothing, as packagePolicy does: an admin who turned the
-gate on must not be left believing new nodes are gated at registration.
+Fail rather than render nothing: an admin who turned the gate on must not be
+left believing new nodes are gated at registration.
 */ -}}
 {{- if semverCompare "<1.36.0-0" $kube }}
 {{- fail (printf "runtimeRequired.taintAtRegistration.enabled requires Kubernetes 1.36 or newer (MutatingAdmissionPolicy in admissionregistration.k8s.io/v1); found %s. When rendering offline with helm template, pass --kube-version for the target cluster." $kube) }}
 {{- end }}
-{{- /* values.schema.json guarantees key[=value]:effect, with no ':' or '=' inside key or value. */}}
+{{- /* runtimeRequiredTaint is key[=value]:effect, with no ':' or '=' inside key or value. */}}
 {{- $taint := .Values.controllerManager.manager.env.runtimeRequiredTaint }}
 {{- $keyValue := regexReplaceAll ":[^:]*$" $taint "" }}
 {{- $effect := regexReplaceAll "^[^:]*:" $taint "" }}
