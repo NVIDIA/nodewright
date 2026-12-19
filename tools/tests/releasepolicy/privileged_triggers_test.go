@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,9 +61,12 @@ const tokenExpression = "${{ secrets.GITHUB_TOKEN }}"
 // accidental edit, not a deliberate one.
 const workflowRunTrigger = "workflow_run"
 
-var triggeringRunNames = []string{"github.event.workflow_run.head_", "github.event.workflow_run.pull_requests"}
+// Expressions reach a property by `.name` or `['name']`, ignore case and allow
+// whitespace around each segment, so every such spelling counts.
+var triggeringRunName = regexp.MustCompile(`(?i)\bgithub\s*(\.\s*event|\[\s*'event'\s*\])\s*(\.\s*workflow_run|\[\s*'workflow_run'\s*\])\s*(\.\s*(head_|pull_requests)|\[\s*'(head_|pull_requests))`)
 
 // checkoutTargets are the actions/checkout inputs that pick what is checked out.
+// GitHub ignores case in input names and in an action's owner and repository.
 var checkoutTargets = []string{"ref", "repository"}
 
 func triggeredBy(w Workflow, event string) bool {
@@ -108,9 +112,12 @@ func privilegedViolations(w Workflow) []string {
 				if strings.Contains(value, "${{") && strings.TrimSpace(value) != tokenExpression {
 					violations = append(violations, fmt.Sprintf("%s passes an expression to input %q", at, input))
 				}
-			}
-			if call := privilegedScriptCall.FindString(step.With["script"]); call != "" {
-				violations = append(violations, fmt.Sprintf("%s calls %s in its script", at, call))
+				if !strings.EqualFold(input, "script") {
+					continue
+				}
+				if call := privilegedScriptCall.FindString(value); call != "" {
+					violations = append(violations, fmt.Sprintf("%s calls %s in its script", at, call))
+				}
 			}
 		}
 	}
@@ -140,12 +147,7 @@ func workflowRunViolations(w Workflow) []string {
 				if namesTriggeringRun(value) {
 					violations = append(violations, fmt.Sprintf("%s names the triggering run in input %q", at, input))
 				}
-			}
-			if !strings.HasPrefix(step.Uses, "actions/checkout@") {
-				continue
-			}
-			for _, input := range checkoutTargets {
-				if strings.Contains(step.With[input], "${{") {
+				if picksCheckout(step, input) && strings.Contains(value, "${{") {
 					violations = append(violations, fmt.Sprintf("%s checks out a computed %s", at, input))
 				}
 			}
@@ -154,13 +156,14 @@ func workflowRunViolations(w Workflow) []string {
 	return violations
 }
 
+func picksCheckout(step Step, input string) bool {
+	action, _, _ := strings.Cut(step.Uses, "@")
+	return strings.EqualFold(action, "actions/checkout") &&
+		slices.ContainsFunc(checkoutTargets, func(target string) bool { return strings.EqualFold(input, target) })
+}
+
 func namesTriggeringRun(text string) bool {
-	for _, name := range triggeringRunNames {
-		if strings.Contains(text, name) {
-			return true
-		}
-	}
-	return false
+	return triggeringRunName.MatchString(text)
 }
 
 func allowedPrivilegedAction(uses string) bool {
@@ -358,6 +361,73 @@ jobs:
       ref: ${{ github.event.workflow_run.head_sha }}
 `,
 			want: 1,
+		},
+		{
+			name: "workflow_run naming the triggering head by index",
+			workflow: `
+on: workflow_run
+jobs:
+  build:
+    steps:
+      - run: git fetch origin "${{ github.event.workflow_run['head_sha'] }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ github['event']['workflow_run']['head_branch'] }}
+  reuse:
+    uses: ./.github/workflows/build.yaml
+    with:
+      ref: ${{ github.event.workflow_run[ 'pull_requests' ][0].head.sha }}
+`,
+			want: 3,
+		},
+		{
+			name: "workflow_run naming the triggering head, spaced",
+			workflow: `
+on: workflow_run
+jobs:
+  build:
+    steps:
+      - run: git fetch origin "${{ github.event.workflow_run .head_sha }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ github . event . workflow_run . head_branch }}
+  reuse:
+    uses: ./.github/workflows/build.yaml
+    with:
+      ref: ${{ github.event ['workflow_run'] ['pull_requests'][0].head.sha }}
+`,
+			want: 3,
+		},
+		{
+			name: "script input in another case",
+			workflow: `
+on: pull_request_target
+jobs:
+  build:
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          SCRIPT: await exec.exec("make", ["test"])
+`,
+			want: 1,
+		},
+		{
+			name: "workflow_run checkout and its ref input in another case",
+			workflow: `
+on: workflow_run
+jobs:
+  build:
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: Actions/Checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.SHA }}
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          REF: ${{ env.SHA }}
+`,
+			want: 2,
 		},
 		{
 			name: "script that evaluates text",
