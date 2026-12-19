@@ -237,6 +237,15 @@ func validateResourceOverrides(name string, res *ResourceRequirements) error {
 
 func (r *NodeWright) Validate() error {
 
+	// Per-NodeWright metadata keys are written to Node labels/annotations as
+	// "<prefix>/<fixed>_<name>". Kubernetes caps the name segment after "/" at 63
+	// characters, and the longest fixed part is "drainBlocked_" (13 chars).
+	const maxKeyNameSegment = 63
+	const longestFixedPart = len("drainBlocked_")
+	if maxName := maxKeyNameSegment - longestFixedPart; len(r.Name) > maxName {
+		return fmt.Errorf("name %q is %d characters; per-NodeWright Node labels/annotations allow at most %d characters", r.Name, len(r.Name), maxName)
+	}
+
 	if err := r.Spec.InterruptionBudget.Validate(); err != nil {
 		return fmt.Errorf("interruption budget: %w", err)
 	}
