@@ -48,7 +48,7 @@ Per-node sequencing and interrupt bookkeeping are also where recent operator bug
 | 2 | the operator's stage graph, completion, interrupt and merge logic call `lifecycle`, no behavior change | operator release |
 | 3 | the operator runs packages through `agent run`, behind an option | operator release, with its own ADR |
 
-The phase 3 ADR must settle status granularity, how many Jobs a rollout creates, what the operator stops doing, per-stage timeouts, and migrating nodes mid-lifecycle.
+The phase 3 ADR must settle status granularity, how many Jobs a rollout creates, what the operator stops doing, per-stage timeouts, how the operator tells a reboot from a failed run when one pod runs every stage (#709; #1069 covers only the interrupt container), and migrating nodes mid-lifecycle.
 
 ## Non-goals
 
