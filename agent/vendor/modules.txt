@@ -15,10 +15,10 @@ github.com/google/go-cmp/cmp/internal/diff
 github.com/google/go-cmp/cmp/internal/flags
 github.com/google/go-cmp/cmp/internal/function
 github.com/google/go-cmp/cmp/internal/value
-# github.com/google/pprof v0.0.0-20261207092506-5fc685c84086
+# github.com/google/pprof v0.0.0-20261211224611-a146631e369a
 ## explicit; go 1.26.0
 github.com/google/pprof/profile
-# github.com/onsi/ginkgo/v2 v2.37.0
+# github.com/onsi/ginkgo/v2 v2.38.0
 ## explicit; go 1.26.7
 github.com/onsi/ginkgo/v2
 github.com/onsi/ginkgo/v2/config
