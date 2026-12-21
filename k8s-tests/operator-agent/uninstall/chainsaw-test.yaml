@@ -32,14 +32,22 @@ spec:
   - name: install
     try:
     - script:
+        ## Every script op in try runs under bash -e: chainsaw's default `sh -c` gates only
+        ## on the last command. The list is declared here and aliased by the ops below.
+        shell: bash
+        shellArgs: &errexit [-euo, pipefail, -c]
         content: |
           ## remove annotation from last run
           ../../../operator/bin/nodewright reset uninstall-agent-operator --confirm 2>/dev/null || true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## reinstall the debug pod in case it was deleted
           ../setup.sh kind-worker setup
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## clean up from prior runs
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/uninstall-agent-operator || true" ".*" 2
@@ -49,8 +57,9 @@ spec:
     - assert:
         file: assert.yaml
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## Pin that the package really installed before uninstalling it. Without this the
           ## uninstall assertions below would also pass against a package that never ran,
           ## since both amount to "the step flag is absent".
@@ -77,12 +86,12 @@ spec:
               nodewright.nvidia.com/test-node: skyhooke2e
             annotations:
               nodewright.nvidia.com/nodeState_uninstall-agent-operator: '{}'
+    ## One check per script op, each with continueOnError: with errexit a block of several
+    ## checks stops at its first failure, which hides the check that tells two causes apart.
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          ## set -e: chainsaw runs script content as `sh -c`, so without it only the last
-          ## command decides the step.
-          set -e
-
           ## The uninstall and uninstall-check stages are the only stages in this suite with no
           ## coverage at all before this test, and they are the ones the cutover cannot walk
           ## back: a package uninstalled by a divergent agent leaves the host in a state no
@@ -94,22 +103,35 @@ spec:
           ## stages through it, so the apply log has already been rotated away by now and a
           ## missing apply.sh would get past this guard. Every other scenario exercises apply,
           ## so that gap is accepted rather than raced.
-          log=/var/log/skyhook/uninstall-agent-operator/shellscript/1.1.1
-          ../check_node.sh kind-worker "cat $log/*.log" "uninstall ran" 10
-          ../check_node.sh kind-worker "cat $log/*.log" "uninstall checked" 10
-          ../check_node.sh kind-worker "cat $log/*.log" "Could not find file" 2 true
+          ../check_node.sh kind-worker "cat /var/log/skyhook/uninstall-agent-operator/shellscript/1.1.1/*.log" "uninstall ran" 10
+      continueOnError: true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
+          ../check_node.sh kind-worker "cat /var/log/skyhook/uninstall-agent-operator/shellscript/1.1.1/*.log" "uninstall checked" 10
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
+          ../check_node.sh kind-worker "cat /var/log/skyhook/uninstall-agent-operator/shellscript/1.1.1/*.log" "Could not find file" 2 true
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
           ## After a successful uninstall-check both agents delete every step flag for the
           ## package, so a later reinstall re-runs its steps instead of finding stale flags and
           ## skipping them. Python does this in remove_flags(); Go does it in removeStepFlags().
           ## Asserting absence is what makes a divergence here visible. The positive ls on this
           ## exact path in the install step is what stops this passing vacuously.
           ../check_node.sh kind-worker "ls /var/lib/skyhook/uninstall-agent-operator/flags/shellscript/1.1.1/ 2>/dev/null || true" "shellscript_run.sh" 10 true
+      continueOnError: true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## The history ledger is the agent's own record of what is installed, and uninstall is
           ## the one transition that writes a sentinel rather than a version. Nothing else in
           ## this suite reads the ledger's contents.
@@ -120,6 +142,7 @@ spec:
           ## and Go's encoding/json emits no space, so an exact match would pass on one agent
           ## and fail on the other.
           ../check_node.sh kind-worker "cat /var/lib/skyhook/uninstall-agent-operator/history/shellscript.json" '"current-version": *"uninstalled"' 10
+      continueOnError: true
   - finally:
     - delete:
         file: update-trigger-uninstall.yaml

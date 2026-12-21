@@ -31,14 +31,22 @@ spec:
   steps:
   - try:
     - script:
+        ## Every script op in try runs under bash -e: chainsaw's default `sh -c` gates only
+        ## on the last command. The list is declared here and aliased by the ops below.
+        shell: bash
+        shellArgs: &errexit [-euo, pipefail, -c]
         content: |
           ## remove annotation from last run
           ../../../operator/bin/nodewright reset sigterm-grace-agent-operator --confirm 2>/dev/null || true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## reinstall the debug pod in case it was deleted
           ../setup.sh kind-worker setup
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## clean up from prior runs
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/sigterm-grace-agent-operator || true" ".*" 2
@@ -46,14 +54,16 @@ spec:
     - apply:
         file: nodewright.yaml
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## Wait until apply.sh is genuinely mid-run before pulling the pod. Deleting it
           ## any earlier tests scheduling, not signal handling.
           ../check_node.sh kind-worker "cat /var/lib/skyhook/sigterm-grace-agent-operator/progress" "^start" 60
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## This is the regression under test (#672). The pod receives SIGTERM while
           ## apply.sh is asleep, with gracefulShutdown well above the remaining sleep.
           ## The agent must let the step finish: the Python agent always did, and the Go
@@ -66,10 +76,11 @@ spec:
           ## below would then pass without a SIGTERM ever reaching the step. The apply
           ## stage is an init container named <package>-apply (job_builder.go), so its
           ## running state is what identifies the pod.
+          ## || true: under pipefail a failed kubectl would abort here, before the diagnostic below.
           pod=$(kubectl -n nodewright get pod \
             -l nodewright.nvidia.com/name=sigterm-grace-agent-operator,nodewright.nvidia.com/stage=apply \
             -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.initContainerStatuses[?(@.name=="sigterm-grace-agent-operator-apply")].state.running.startedAt}{"\n"}{end}' \
-            | awk 'NF == 2 { print $1; exit }')
+            | awk 'NF == 2 { print $1; exit }') || true
           if [ -z "$pod" ]; then
             echo "no pod with a running sigterm-grace-agent-operator-apply container"
             kubectl -n nodewright get pod -l nodewright.nvidia.com/name=sigterm-grace-agent-operator -o wide
@@ -79,8 +90,9 @@ spec:
           ## rest of the step.
           kubectl -n nodewright delete pod "$pod" --wait=false
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## The step wrote "start" before the delete; only a step that survived the
           ## SIGTERM writes "end".
           progress=/var/lib/skyhook/sigterm-grace-agent-operator/progress
@@ -95,8 +107,9 @@ spec:
         ## saw one pair by racing the replacement pod.
         file: assert.yaml
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## What gracefulShutdown guarantees is that the attempt that received SIGTERM
           ## finished, so the check is on identity, not counts or timing: the attempt id
           ## on the first "start" must appear on an "end", and every start must have an

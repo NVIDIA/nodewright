@@ -114,6 +114,50 @@ restarts) that a matrix over every supported version would not pay for itself.
 This row is the longest in the matrix and exceeds the ~18 min per-row target the
 pools are sized against.
 
+## Script blocks in `operator-agent` scenarios
+
+Chainsaw runs a `script:` op's `content` as `sh -c` unless the op says otherwise, so the op takes the exit status of the last command only. In a block with several `check_node.sh` calls, every check above the last one is decorative.
+
+Chainsaw can run the block under a shell of your choosing instead: a script op accepts `shell` and `shellArgs`, and runs `$shell $shellArgs $content`. Every `script:` op under `try:` in `k8s-tests/operator-agent/` therefore runs as `bash -euo pipefail -c`, so a failing command stops the op and fails it. The list is declared once per file, as a YAML anchor on the first op, and aliased by the rest:
+
+```yaml
+- script:
+    shell: bash
+    shellArgs: &errexit [-euo, pipefail, -c]
+    content: |
+      ...
+- script:
+    shell: bash
+    shellArgs: *errexit
+    content: |
+      ...
+```
+
+Use the alias, not a merge key (`<<: *errexit`): chainsaw v0.2.15 accepts a merge key in `chainsaw lint test` but fails to parse it when the test runs.
+
+`make chainsaw-script-lint` (the `meta-lint` job in `lint-ci.yaml`, so every pull request) checks the structure: every `script:` op under `try:` must carry an `-e` flag in `shellArgs`. It reads the YAML, not the shell, so it does not matter what a block contains. Ops under `finally:` and `cleanup:` are exempt: they are best-effort by design and must not abort on the first command that fails.
+
+Errexit makes an op stop at its first failure, so a block that holds several independent assertions reports only one of them. Where a scenario asserts several things that tell two causes apart, write **one check per `script:` op, each with `continueOnError: true`**. The step still fails, but the next check still runs, so every failing check is reported:
+
+```yaml
+- script:
+    shell: bash
+    shellArgs: *errexit
+    content: |
+      ../check_node.sh kind-worker "ls /var/lib/skyhook/pkg/flags" "START"
+  continueOnError: true
+- script:
+    shell: bash
+    shellArgs: *errexit
+    content: |
+      ../check_node.sh kind-worker "ls /var/lib/skyhook/pkg/history" "shellscript.json"
+  continueOnError: true
+```
+
+A variable shared by several checks is written out in each, since every op is its own shell. Setup and precondition ops, where a failure makes every later op meaningless, do not get `continueOnError`: they fail the step at once.
+
+Only `k8s-tests/operator-agent/` is checked. The other chainsaw suites predate the rule and still have multi-command script blocks of their own; they are to follow.
+
 ## Adding a new pool
 
 Three-file change, no branch-protection edits:

@@ -173,6 +173,26 @@ agent-rules-check: ## Fail if a rule in .claude/rules/ is malformed or the .clau
 notices-test: ## Run the unit tests for the notices generator's license completeness gate.
 	@python3 scripts/generate-notices_test.py
 
+##@ Chainsaw tests
+
+YQ ?= $(CURDIR)/operator/bin/yq
+# Chainsaw runs a script op as `sh -c` unless told otherwise, which gates the op on its last command
+# only. Prints the line of every script op under `try:` whose shellArgs do not turn on errexit.
+chainsaw_scripts_without_errexit = '.spec.steps[].try[] | select(has("script")) | select(((.script.shellArgs // []) | map(select(test("^-[A-Za-z]*e"))) | length) == 0) | .script | key | line'
+
+.PHONY: chainsaw-script-lint
+chainsaw-script-lint: ## Fail if a script op under try: in k8s-tests/operator-agent does not run with errexit.
+	@$(MAKE) -C operator --no-print-directory yq >/dev/null
+	@status=0; \
+	for f in $$(find k8s-tests/operator-agent -name chainsaw-test.yaml | sort); do \
+		lines=$$($(YQ) $(chainsaw_scripts_without_errexit) "$$f") || exit 1; \
+		for line in $$lines; do \
+			echo "$$f:$$line: script op has no -e in shellArgs; add shell: bash and shellArgs: *errexit"; \
+			status=1; \
+		done; \
+	done; \
+	exit $$status
+
 ##@ Changelog
 
 # Changelogs are generated from git history by scripts/gen-changelog.sh, which
