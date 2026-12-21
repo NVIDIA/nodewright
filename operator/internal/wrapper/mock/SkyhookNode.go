@@ -178,6 +178,52 @@ func (_c *MockSkyhookNode_ClearDrainStart_Call) RunAndReturn(run func()) *MockSk
 	return _c
 }
 
+// ConditionTypes provides a mock function for the type MockSkyhookNode
+func (_mock *MockSkyhookNode) ConditionTypes() []v10.NodeConditionType {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for ConditionTypes")
+	}
+
+	var r0 []v10.NodeConditionType
+	if returnFunc, ok := ret.Get(0).(func() []v10.NodeConditionType); ok {
+		r0 = returnFunc()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]v10.NodeConditionType)
+		}
+	}
+	return r0
+}
+
+// MockSkyhookNode_ConditionTypes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ConditionTypes'
+type MockSkyhookNode_ConditionTypes_Call struct {
+	*mock.Call
+}
+
+// ConditionTypes is a helper method to define mock.On call
+func (_e *MockSkyhookNode_Expecter) ConditionTypes() *MockSkyhookNode_ConditionTypes_Call {
+	return &MockSkyhookNode_ConditionTypes_Call{Call: _e.mock.On("ConditionTypes")}
+}
+
+func (_c *MockSkyhookNode_ConditionTypes_Call) Run(run func()) *MockSkyhookNode_ConditionTypes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockSkyhookNode_ConditionTypes_Call) Return(nodeConditionTypes []v10.NodeConditionType) *MockSkyhookNode_ConditionTypes_Call {
+	_c.Call.Return(nodeConditionTypes)
+	return _c
+}
+
+func (_c *MockSkyhookNode_ConditionTypes_Call) RunAndReturn(run func() []v10.NodeConditionType) *MockSkyhookNode_ConditionTypes_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Cordon provides a mock function for the type MockSkyhookNode
 func (_mock *MockSkyhookNode) Cordon() bool {
 	ret := _mock.Called()

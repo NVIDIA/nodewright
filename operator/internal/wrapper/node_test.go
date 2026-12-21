@@ -936,14 +936,8 @@ var _ = Describe("SkyhookNode", func() {
 			Expect(node.Annotations).To(HaveKey("unrelated-annotation"))
 			Expect(node.Labels).To(HaveKey("unrelated-label"))
 
-			// my-skyhook conditions removed, others preserved
-			Expect(node.Status.Conditions).To(HaveLen(2))
-			types := []string{}
-			for _, c := range node.Status.Conditions {
-				types = append(types, string(c.Type))
-			}
-			Expect(types).To(ContainElement("nodewright.nvidia.com/other-skyhook/NotReady"))
-			Expect(types).To(ContainElement("Ready"))
+			// conditions live in .status and are removed separately
+			Expect(node.Status.Conditions).To(HaveLen(4))
 		})
 
 		It("should preserve nodeState and version annotations when state still has packages", func() {
@@ -982,10 +976,51 @@ var _ = Describe("SkyhookNode", func() {
 			Expect(node.Annotations).To(HaveKeyWithValue("nodewright.nvidia.com/nodeState_my-skyhook", nodeState))
 			Expect(node.Annotations).To(HaveKeyWithValue("nodewright.nvidia.com/version_my-skyhook", "1.0.0"))
 
-			// status annotation, label, and condition still cleaned up
+			// status annotation and label still cleaned up
 			Expect(node.Annotations).ToNot(HaveKey("nodewright.nvidia.com/status_my-skyhook"))
 			Expect(node.Labels).ToNot(HaveKey("nodewright.nvidia.com/status_my-skyhook"))
-			Expect(node.Status.Conditions).To(BeEmpty())
+		})
+	})
+
+	Context("ConditionTypes", func() {
+		newNode := func(conditions ...corev1.NodeConditionType) (*corev1.Node, SkyhookNode) {
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "test-node"}}
+			for _, t := range conditions {
+				node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{Type: t, Status: corev1.ConditionFalse})
+			}
+			sn, err := NewSkyhookNode(node, &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-skyhook"},
+				Spec:       v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{}},
+			})
+			Expect(err).ToNot(HaveOccurred())
+			return node, sn
+		}
+
+		It("returns only the conditions this NodeWright set and leaves the node as it is", func() {
+			node, sn := newNode(
+				"nodewright.nvidia.com/my-skyhook/NotReady",
+				"nodewright.nvidia.com/my-skyhook/Erroring",
+				"nodewright.nvidia.com/other-skyhook/NotReady",
+				// a name that starts with this NodeWright's name is another NodeWright
+				"nodewright.nvidia.com/my-skyhook-2/Erroring",
+				// the legacy-prefixed copy kept for rollback is not among them
+				"skyhook.nvidia.com/my-skyhook/NotReady",
+				corev1.NodeReady,
+			)
+			before := node.DeepCopy()
+
+			Expect(sn.ConditionTypes()).To(Equal([]corev1.NodeConditionType{
+				"nodewright.nvidia.com/my-skyhook/NotReady",
+				"nodewright.nvidia.com/my-skyhook/Erroring",
+			}))
+			Expect(sn.Changed()).To(BeFalse())
+			Expect(node).To(Equal(before))
+		})
+
+		It("returns none when the node carries none", func() {
+			_, sn := newNode("nodewright.nvidia.com/other-skyhook/NotReady", corev1.NodeReady)
+
+			Expect(sn.ConditionTypes()).To(BeEmpty())
 		})
 	})
 
