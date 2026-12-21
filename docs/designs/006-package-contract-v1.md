@@ -28,7 +28,7 @@ The names are the other half of the contract. Every package image reads `/skyhoo
 
 4. **Shapes follow the CR where the agent can honor them.** `configMap` is the CR's map of key to contents, and a `requiredConfig` list of keys the caller must supply replaces `expected_config_files`. `env` in a package or the settings file takes only `name` and `value`; `valueFrom` stays a CR-only override that Kubernetes resolves. `requires_interrupt` is dropped.
 
-5. **A caller reads the defaults it acts on before a run.** The interrupt, config interrupts and timeouts shape what a caller does before or around a run, so it reads them without running the package: `agent run` reports them (ADR-005 decision 1), and the operator reads them from a package artifact it inspects (#819, #820). The agent applies `configMap` and `env` defaults itself. A legacy image cannot be inspected, so on Kubernetes the CR stays the only source of those fields for it, as today.
+5. **A caller reads the defaults it acts on before a run.** The interrupt, config interrupts and timeouts shape what a caller does before or around a run, so it reads them without running the package: `agent run` reports them (ADR-005 decision 1), and the operator reads them from a package artifact it inspects (#819, #820). The agent applies `configMap` and `env` defaults itself. A legacy image cannot be inspected, so on Kubernetes the CR stays the only source of those fields for it, as today. Until the operator can read them, the agent refuses them: a v2 package that declares an interrupt, config interrupts or timeouts fails its stage, before any step or the `root_dir` copy and naming the CR fields to set instead, unless the operator tells the stage Job that it read this package's settings. So a declared interrupt is never silently dropped, and the agent and operator halves can ship separately. `agent run` accepts them, since it reports them to its caller.
 
 6. **`dependsOn` and uninstall support stay on the CR on Kubernetes.** Admission validates both from the CR alone, so the operator does not read them from the package. A package's declarations of them serve `agent run`, which refuses an uninstall the package does not support.
 
@@ -51,12 +51,14 @@ The names are the other half of the contract. Every package image reads `/skyhoo
 - **Merge, and let a caller override anything.** Overriding steps breaks what the author guarantees, and completion flags stop matching the work they record.
 - **Give every package both `SKYHOOK_*` and `NODEWRIGHT_*`.** Needs a deprecation window and a way to tell which name a script read; the schema version settles it per package.
 - **Move a v2 package's payload to `/nodewright-package`.** The operator mounts into the payload directory before it can read a legacy image's schema version, and existing build files would all change.
+- **Fail when the CR's interrupt differs from the package's.** Needs the operator to pass the CR's interrupt to every stage, blocks a CR that removes the interrupt on purpose, and catches the mistake only after it is made.
+- **A feature flag, a long-lived branch or a held release.** A flag can be turned on before the operator half exists, a branch drifts from `main`, and holding the agent release also holds `agent run`.
 - **Rename the host directories now with a dual read.** Completed work survives, but log collectors and the operator's configuration break without a migration plan.
 
 ## Consequences
 
 - An `agent run` caller restates nothing the package author knows.
-- On Kubernetes, CRs keep restating the settings the operator acts on before a run until it inspects packages, which covers artifacts only (#819); `configMap` and `env` defaults work as soon as the agent ships v2.
+- On Kubernetes, CRs keep restating the settings the operator acts on before a run until it inspects packages, which covers artifacts only (#819). Until then a v2 package that declares them fails on Kubernetes, so its author cannot ship those defaults there before the operator honors them; `configMap` and `env` defaults work as soon as the agent ships v2.
 - A v2 package needs an agent that reads v2; an older agent fails its stage, so a package that must run on older agents stays v1.
 - The agent maintains two schema versions and two sets of step variable names until a later decision retires v1.
 
