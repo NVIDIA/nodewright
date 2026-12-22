@@ -24,13 +24,15 @@ Keep full records for each package’s current and previous version and install/
 
 ## Migration and rollback
 
-Follow the [rename migration](../getting-started/migration.md#rollback-window-legacy_cleanup_delay): upgrade with every NodeWright settled and state edits paused, copy each node’s annotations once, then switch reads and writes to the object. Fresh installs start directly in the object store; on an existing installation, missing or unreadable expected state blocks rollout until recovered.
+The converting release requires Kubernetes 1.30 or newer. Its chart ships a fail-closed `ValidatingAdmissionPolicy` and a `Deny` binding, both retained with `helm.sh/resource-policy: keep`. From before the first copy through the rollback window, only the operator service account may add, change or remove legacy state annotations. Unrelated Node updates remain allowed. Conversion waits until the binding enforces the freeze.
+
+Follow the [rename migration](../getting-started/migration.md#rollback-window-legacy_cleanup_delay): upgrade all CLI users and automation to the minimum object-aware CLI and settle every NodeWright. With the freeze in force, the operator defers new state requests until it has copied each node’s annotations once and switched reads and writes to the object. Fresh installs start directly in the object store; on an existing installation, missing or unreadable expected state blocks rollout until recovered.
 
 Record the completed handoff time once per NodeWright and keep its annotations frozen for `LEGACY_CLEANUP_DELAY`. Rolling back within that window restores the annotation snapshot and can re-run work done since conversion; pruning the snapshot is the point of no return.
 
-Before rollback to an annotation-only operator, enforce an admission guard that survives the rollback and blocks package spec edits. Lift it only when the rollback target’s admission data has been reconciled with verified current uninstall state on every tracked node. A mirror rebuilt solely from the frozen snapshot cannot satisfy this check. If the guard cannot be maintained, the rollback is unsupported.
+Before running `helm rollback`, the administrator activates the converting chart’s separate package-edit policy by applying its supplied `Deny` binding. Both resources survive rollback. With package edits blocked and rollouts settled, the administrator saves the current per-node package outcomes from the authoritative objects. Rollback requires an enforced guard and a complete record for every tracked Node UID.
 
-Before switching stores, upgrade all CLI users and automation to the minimum object-aware CLI. Remove unnecessary Node patch and update grants from their identities; where broader grants must remain, use admission policy to reject their writes to legacy state annotations.
+The rolled-back operator can replay work and refresh its admission mirror while package edits remain blocked. The administrator removes the binding only after every NodeWright reports complete and the administrator verifies that the refreshed mirror accounts for each saved outcome, including proof of any subsequent uninstall. Missing or conflicting evidence keeps the guard in place.
 
 Publish the minimum CLI and the upgrade order in the [CLI compatibility matrix](../user-guide/cli.md) and [CLI release notes](../../operator/cmd/cli/RELEASE_NOTES.md). Follow the [versioning policy](../operations/versioning.md) for the compatibility break, and have the supported CLI refuse incompatible state edits with the detected and required operator versions.
 
