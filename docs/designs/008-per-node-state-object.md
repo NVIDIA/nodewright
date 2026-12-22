@@ -28,7 +28,11 @@ Follow the [rename migration](../getting-started/migration.md#rollback-window-le
 
 Record the completed handoff time once per NodeWright and keep its annotations frozen for `LEGACY_CLEANUP_DELAY`. Rolling back within that window restores the annotation snapshot and can re-run work done since conversion; pruning the snapshot is the point of no return.
 
-Publish the minimum object-aware CLI before upgrade: older clients can report a successful reset while changing only annotations. Document the break in the [CLI compatibility matrix](../user-guide/cli.md) and CLI release notes, version the CLI under the [versioning policy](../operations/versioning.md), and have the supported CLI report incompatible operator versions.
+Before rollback to an annotation-only operator, enforce an admission guard that survives the rollback and blocks package spec edits. Lift it only when the rollback target’s admission data has been reconciled with verified current uninstall state on every tracked node. A mirror rebuilt solely from the frozen snapshot cannot satisfy this check. If the guard cannot be maintained, the rollback is unsupported.
+
+Before switching stores, upgrade all CLI users and automation to the minimum object-aware CLI. Remove unnecessary Node patch and update grants from their identities; where broader grants must remain, use admission policy to reject their writes to legacy state annotations.
+
+Publish the minimum CLI and the upgrade order in the [CLI compatibility matrix](../user-guide/cli.md) and [CLI release notes](../../operator/cmd/cli/RELEASE_NOTES.md). Follow the [versioning policy](../operations/versioning.md) for the compatibility break, and have the supported CLI refuse incompatible state edits with the detected and required operator versions.
 
 ## Uninstall and retention
 
