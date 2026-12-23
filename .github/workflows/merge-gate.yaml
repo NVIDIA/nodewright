@@ -42,6 +42,7 @@ jobs:
       deps: ${{ steps.filter.outputs.deps }}
       renovate: ${{ steps.filter.outputs.renovate }}
       notices: ${{ steps.filter.outputs.notices }}
+      archived-links: ${{ steps.filter.outputs.archived-links }}
       operator: ${{ steps.filter.outputs.operator }}
       agent: ${{ steps.filter.outputs.agent }}
       tools: ${{ steps.filter.outputs.tools }}
@@ -86,6 +87,12 @@ jobs:
               - 'THIRD_PARTY_NOTICES.md'
               - 'operator/THIRD_PARTY_NOTICES.md'
               - 'agent/THIRD_PARTY_NOTICES.md'
+            archived-links:
+              - 'scripts/hydrate-fern-versions.sh'
+              - 'scripts/rewrite-archived-links.py'
+              - 'scripts/rewrite-archived-links_test.py'
+              - 'Makefile'
+              - '.github/workflows/merge-gate.yaml'
             # Each component filter below also matches this file, so a change to
             # how a workflow is called runs that workflow.
             operator:
@@ -223,6 +230,30 @@ jobs:
     steps:
       - run: echo "No dependency or notices changes; notices verification not required"
 
+  verify-archived-links:
+    needs: [check-paths]
+    if: needs.check-paths.outputs.archived-links == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Test the archived docs link rewriter
+        run: make archived-links-test
+
+  verify-archived-links-skip:
+    needs: [check-paths]
+    if: needs.check-paths.outputs.archived-links != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "No archived docs link rewriter changes; archived links verification not required"
+
   verify-licenses-skip:
     needs: [check-paths]
     if: needs.check-paths.outputs.deps != 'true'
@@ -336,6 +367,8 @@ jobs:
       - verify-licenses-skip
       - verify-notices
       - verify-notices-skip
+      - verify-archived-links
+      - verify-archived-links-skip
       - lint
       - operator-ci
       - operator-ci-skip
