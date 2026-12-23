@@ -91,7 +91,7 @@ Three exceptions:
 
 A change that moves a responsibility between components, changes lifecycle semantics, changes a public contract in a way that is hard to reverse, or sets a pattern later changes must follow starts with an [architecture decision record](docs/designs/README.md): the ADR is the first pull request on the issue, and the code follows once it is accepted.
 
-Reference the issue in your PR description (`closes #1234`) so it closes on merge. Note that this ONLY applies to public issues and PRs closing security MUST NOT reference the non-public security issue.
+Reference the issue in your PR description (`closes #<issue>`) so it closes on merge. An ADR pull request is the exception: it uses `refs #<issue>`, so the issue stays open until the implementation pull request closes it. Note that this ONLY applies to public issues and PRs closing security MUST NOT reference the non-public security issue.
 
 1. Fork the repository and create a branch from `main`.
 2. Make your changes, then run the tests and linters locally. This is a requirement, not a suggestion; see [Running the CI checks locally](#running-the-ci-checks-locally) for the commands and for why running them yourself is faster than waiting on CI.
@@ -154,6 +154,7 @@ Renovate uses the repository's `GITHUB_TOKEN`, not a PAT or GitHub App. GitHub t
 - **Reviewers are assigned automatically** from [`.github/CODEOWNERS`](.github/CODEOWNERS) based on the paths you touched. You do not need to find a reviewer yourself.
 - **One approval from a code owner** for the affected paths is enough for most changes. Changes to a public contract — a CRD field, CLI flag, annotation, metric, or lifecycle semantics — additionally require approval from a maintainer who did not author the change.
 - **All required checks must pass** before merge, and the branch must be up to date with `main`. Pull request CI runs from `.github/workflows/merge-gate.yaml`, whose `ci-gate` job rolls every gating workflow into one required status (commit linting is required separately); see [Gate jobs](docs/contributing/ci-test-pools.md#gate-jobs).
+- **Every review thread must be resolved** before merge, and `main` enforces it. Pushing a fix does not close a thread, so close each one yourself: fix it and reply "Fixed in `<sha>`", or reply with why it does not apply, then resolve it. That reply is also what gets CodeRabbit to resolve its own threads.
 - **Decisions are made by lazy consensus.** A change is accepted if no maintainer raises a blocking objection within a reasonable review window — at least five business days for non-trivial changes. A maintainer blocking a change must give a concrete technical rationale and an actionable path forward. The full process, including how to escalate a disagreement, is in [GOVERNANCE.md](GOVERNANCE.md#decision-making).
 - **If your PR goes quiet**, comment on it — a ping is welcome and is the fastest way to get it moving. A bot also nudges the author on PRs with no activity for 7 days.
 

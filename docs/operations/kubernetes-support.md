@@ -10,7 +10,8 @@ What we **CI-test and officially support is the latest four Kubernetes minor ver
 
 | Kubernetes Version | Status |
 |--------------------|--------|
-| 1.37, 1.36, 1.35, 1.34 | ✅ Supported and CI-tested |
+| 1.37, 1.36 | ✅ Supported and CI-tested |
+| 1.35, 1.34 | ✅ Supported and CI-tested; the opt-in [taint at registration](../user-guide/runtime-required.md#tainting-at-registration) cannot be enabled (see below) |
 | 1.31 – 1.33 | 🟡 Untested, expected to work — every Job feature we use is at least beta-on-by-default |
 | 1.30 | 🟡 Untested; the unreachable-node signal is lost (see below) |
 | 1.29 | 🟡 Untested; the unreachable-node signal is lost, and the opt-in [package policy](../security/package-policy.md) cannot be enabled (see below) |
@@ -29,6 +30,7 @@ Read top-down and the losses accumulate: 1.26 loses everything listed for 1.26 *
 
 | Going below | What stops working | What that costs NodeWright |
 |---|---|---|
+| **1.36** | `MutatingAdmissionPolicy` in `admissionregistration.k8s.io/v1` (GA in 1.36; beta and off by default in 1.34 and 1.35) | The opt-in [taint at registration](../user-guide/runtime-required.md#tainting-at-registration) cannot be enabled: with `runtimeRequired.taintAtRegistration.enabled: true` the chart fails the install with a message naming the version it found. New nodes are still gated by `autoTaintNewNodes` on the operator's next reconcile, as without the option. |
 | **1.34** | — (support floor; everything below is untested) | Nothing known. This is where CI coverage stops, not where features stop. |
 | **1.31** | The `FailureTarget` Job condition is not set for a deadline expiry. 1.29–1.30 report it directly as `JobFailed`; the delayed-terminal behaviour that raises `FailureTarget` first arrives in 1.31 | The stale-`FailureTarget` path that surfaces `erroring` for a Job wedged on an unreachable node never triggers. The Job still fails correctly; only the unreachable-node signal is lost. |
 | **1.30** | `ValidatingAdmissionPolicy` in `admissionregistration.k8s.io/v1` (GA in 1.30; beta and off by default in 1.28 and 1.29) | The opt-in [package policy](../security/package-policy.md) cannot be enabled: with `packagePolicy.enabled: true` the chart fails the install with a message naming the version it found. Unlike the rows here, this one fails loudly, and only for clusters that turn the feature on. |

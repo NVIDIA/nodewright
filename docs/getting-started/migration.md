@@ -476,13 +476,22 @@ kubectl -n <namespace> delete secret webhook-cert
 helm rollback <release> <revision> -n <namespace> --wait
 ```
 
-**Upgrading from operator v0.7.x to a release before v0.16.1 hangs with no Ready operator pod**, and writes to the CR fail with `x509: certificate signed by unknown authority`. Those releases predate the webhook bootstrap lease ([ADR-002](../designs/002-webhook-bootstrap-lease.md)), so an old pod holding the reconcile lease keeps the new pod from issuing the webhook certificate. An upgrade to v0.16.1 or later does not hit this. To recover, delete the old-version pods so they stop renewing the lease; a v0.7.x install is almost certainly in the `skyhook` namespace. Deleting the lease while an old pod still runs does not help, because that pod recreates it.
+**Upgrading from operator v0.7.x to a release before v0.16.1 hangs with no Ready operator pod**, and writes to the CR fail with `x509: certificate signed by unknown authority`. Those releases predate the webhook bootstrap lease ([ADR-002](../designs/002-webhook-bootstrap-lease.md)), so an old pod holding the reconcile lease keeps the new pod from issuing the webhook certificate. Avoid it by upgrading from v0.7.x straight to v0.16.1 or later, which does not hit this.
+
+To recover an install that is already stuck, scale the operator Deployment to zero, then back up. Deleting only the old-version pods does not work: the rollout keeps the old ReplicaSet at full size until a new pod is Ready, so it recreates them and they take the lease again. With no operator pod running nothing renews the lease, and scaling back up starts only new-version pods. A v0.7.x install is almost certainly in the `skyhook` namespace.
 
 ```bash
-kubectl -n <namespace> get pods                          # identify old-version pods
-kubectl -n <namespace> delete pod <old-pod-1> <old-pod-2>
-# optional, once no old-version pod remains, to skip waiting for the lease to expire:
+kubectl -n <namespace> scale deploy/<fullname>-controller-manager --replicas=0
+kubectl -n <namespace> wait --for=delete pod -l app=<fullname>-controller-manager --timeout=2m
+```
+
+Go on only once the `wait` succeeds. If it times out or fails, list what is left with `kubectl -n <namespace> get pods -l app=<fullname>-controller-manager` and resolve those pods first: scaling back up while an old pod still runs leaves the rollout stuck.
+
+```bash
+# optional, to skip waiting for the lease to expire:
 kubectl -n <namespace> delete lease 3c22c1ae.nvidia.com
+# restore the release's replica count (chart default 2), or re-run the helm upgrade:
+kubectl -n <namespace> scale deploy/<fullname>-controller-manager --replicas=2
 
 # Verify recovery:
 kubectl -n <namespace> rollout status deploy/<fullname>-controller-manager
