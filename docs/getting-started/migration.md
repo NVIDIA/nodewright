@@ -483,6 +483,11 @@ To recover an install that is already stuck, scale the operator Deployment to ze
 ```bash
 kubectl -n <namespace> scale deploy/<fullname>-controller-manager --replicas=0
 kubectl -n <namespace> wait --for=delete pod -l app=<fullname>-controller-manager --timeout=2m
+```
+
+Go on only once the `wait` succeeds. If it times out or fails, list what is left with `kubectl -n <namespace> get pods -l app=<fullname>-controller-manager` and resolve those pods first: scaling back up while an old pod still runs leaves the rollout stuck.
+
+```bash
 # optional, to skip waiting for the lease to expire:
 kubectl -n <namespace> delete lease 3c22c1ae.nvidia.com
 # restore the release's replica count (chart default 2), or re-run the helm upgrade:
