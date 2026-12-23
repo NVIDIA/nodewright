@@ -449,6 +449,16 @@ var nodewrightPassWriteErrors = prometheus.NewCounterVec(
 	[]string{labelNodeWrightName, labelWrite},
 )
 
+// nodewrightReconcileAutoTaints counts the nodes the reconcile pass applied the runtime-required
+// taint to. A node tainted as it registered never reaches that pass, so where the chart's
+// registration-time policy is enabled, an increment is a node that joined without the taint.
+var nodewrightReconcileAutoTaints = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "nodewright_reconcile_auto_taints_total",
+		Help: "Nodes the reconcile pass applied the runtime-required taint to because they joined without it.",
+	},
+)
+
 func init() {
 	// Default on: an operator that upgrades without setting PublishLegacyMetrics keeps
 	// exporting the deprecated series, so existing dashboards survive the rename.
@@ -457,5 +467,5 @@ func init() {
 	for _, m := range allMetrics {
 		metrics.Registry.MustRegister(m.collectors()...)
 	}
-	metrics.Registry.MustRegister(nodewrightPassWriteErrors)
+	metrics.Registry.MustRegister(nodewrightPassWriteErrors, nodewrightReconcileAutoTaints)
 }

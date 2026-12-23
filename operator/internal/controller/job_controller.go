@@ -462,18 +462,23 @@ func entryOpenAtStage(state v1alpha1.NodeState, pkg *PackageSkyhook) bool {
 // apiserver only on retry keeps the hot path cached while letting the read-modify-write actually
 // converge; without it the conflict escapes to the workqueue and only a requeue clears it.
 func patchNodeState(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, mutate func(*corev1.Node) (bool, error)) error {
-	return patchNodeStateFrom(ctx, d, uncached, c, nodeName, 0, mutate)
+	_, err := patchNodeStateFrom(ctx, d, uncached, c, nodeName, 0, mutate)
+	return err
 }
 
 // patchNodeStateUncached is patchNodeState with the first read from the apiserver too, for a mutate
 // that must see a write the informer may not have delivered yet: one that finds nothing to change
 // sends no patch, so no conflict would ever trigger the uncached retry.
 func patchNodeStateUncached(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, mutate func(*corev1.Node) (bool, error)) error {
-	return patchNodeStateFrom(ctx, d, uncached, c, nodeName, 1, mutate)
+	_, err := patchNodeStateFrom(ctx, d, uncached, c, nodeName, 1, mutate)
+	return err
 }
 
-func patchNodeStateFrom(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, attempt int, mutate func(*corev1.Node) (bool, error)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+// patchNodeStateFrom also reports whether a patch landed. What mutate decided on an attempt that
+// lost a conflict says nothing about that: the retry can find the node gone, or nothing to change.
+func patchNodeStateFrom(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, attempt int, mutate func(*corev1.Node) (bool, error)) (bool, error) {
+	patched := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		node, err := readForPatch(ctx, func() (*corev1.Node, error) { return d.GetNode(ctx, nodeName) },
 			uncached, types.NamespacedName{Name: nodeName}, attempt)
 		attempt++
@@ -489,8 +494,13 @@ func patchNodeStateFrom(ctx context.Context, d dal.DAL, uncached client.Reader, 
 		if err != nil || !changed {
 			return err
 		}
-		return c.Patch(ctx, node, patch)
+		if err := c.Patch(ctx, node, patch); err != nil {
+			return err
+		}
+		patched = true
+		return nil
 	})
+	return patched, err
 }
 
 // readForPatch is the read half of a read-modify-write under RetryOnConflict: attempt 0 is served
