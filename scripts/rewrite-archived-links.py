@@ -36,13 +36,16 @@ import posixpath
 import re
 import subprocess
 import sys
+from urllib.parse import quote, unquote
 
 REPO = "https://github.com/NVIDIA/nodewright"
 
 # A destination is either <...>, the &lt;...> form the MDX escape pass
 # turns <...> into, or a bare run without spaces.
 DEST = r"(<[^>\n]*>|&lt;(?:(?!&gt;)[^)>\n])*>|[^)\s]+)"
-LINK = re.compile(r"(\]\()" + DEST + r"((?:\s+\"[^\"]*\")?\))")
+# An optional link title is "...", '...' or (...), kept as written.
+TITLE = r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?"
+LINK = re.compile(r"(\]\()" + DEST + r"(" + TITLE + r"\))")
 DEFOBJ = re.compile(r"^(\s{0,3}\[[^\]]+\]:\s*)" + DEST + r"(.*)$")
 FENCE_OPEN = re.compile(r"^\s*(?:`{3,}|~{3,})")
 BACKTICK_RUN = re.compile(r"`+")
@@ -64,7 +67,9 @@ class Rewriter:
         path, sep, frag = target.partition("#")
         if not path or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", path) or path.startswith(("/", "//")):
             return None
-        resolved = posixpath.normpath(posixpath.join(srcdir, path))
+        # Percent-encoded destinations such as my%20file.yaml name the decoded
+        # repository path.
+        resolved = posixpath.normpath(posixpath.join(srcdir, unquote(path)))
         if resolved != ".." and not resolved.startswith("../"):
             return None  # stays inside docs/
         repo_path = "" if resolved == ".." else resolved[3:]
@@ -74,7 +79,8 @@ class Rewriter:
         if kind not in ("blob", "tree"):
             print(f"warning: {self.tag}:{repo_path} not found; leaving {target} unchanged", file=sys.stderr)
             return None
-        return f"{REPO}/{kind}/{self.tag}/{repo_path}{sep}{frag}"
+        # Keep the emitted URL a valid link destination, e.g. spaces as %20.
+        return f"{REPO}/{kind}/{self.tag}/{quote(repo_path, safe='/')}{sep}{frag}"
 
     def rewrite_dest(self, dest, srcdir):
         """Return the replacement destination, or None to leave dest unchanged."""
@@ -85,7 +91,7 @@ class Rewriter:
             # The escape pass replaced the opening < with &lt;; drop the
             # delimiters so the result is a plain, valid destination.
             url = self.repo_url(dest[4:-1], srcdir)
-            return None if url is None else url.replace(" ", "%20")
+            return url
         return self.repo_url(dest, srcdir)
 
     def rewrite_segment(self, seg, srcdir):
@@ -138,21 +144,45 @@ def fence_closes(line, fence):
     return run[0] == char and len(run) >= length
 
 
+def escaped(line, pos):
+    """True if the character at pos is escaped by an odd run of backslashes."""
+    n = 0
+    while pos - n - 1 >= 0 and line[pos - n - 1] == "\\":
+        n += 1
+    return n % 2 == 1
+
+
 def code_spans(lines):
     """Map line index to code-span (start, end) offsets within that line.
 
     A code span opens with a backtick run and closes at the next run of the
     same length, possibly on a later line. Following CommonMark, a span does
     not continue past a blank line. A run with no matching closer is literal.
+    A backslash escapes the backtick after it, so an escaped backtick cannot
+    open a span; the rest of its run, if any, still can. Inside a span
+    backslashes are literal, so any run of the same length closes it.
     """
     spans = {i: [] for i in range(len(lines))}
-    runs = []  # (line, start, end)
+    runs = []  # (line, start, end) of each backtick run
     for i, line in enumerate(lines):
         for m in BACKTICK_RUN.finditer(line):
             runs.append((i, m.start(), m.end()))
+
+    def can_open(k):
+        li, start, end = runs[k]
+        if not escaped(lines[li], start):
+            return start
+        # The first backtick is escaped and literal; a longer run can still
+        # open a span with its remaining backticks.
+        return start + 1 if end - start > 1 else None
+
     k = 0
     while k < len(runs):
-        li, start, end = runs[k]
+        li, _, end = runs[k]
+        start = can_open(k)
+        if start is None:
+            k += 1
+            continue
         length = end - start
         closer = None
         for j in range(k + 1, len(runs)):
