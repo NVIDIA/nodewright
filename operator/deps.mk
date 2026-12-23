@@ -52,21 +52,21 @@ endif
 
 ## versions
 # renovate: datasource=github-releases depName=golangci/golangci-lint
-GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 # renovate: datasource=go depName=sigs.k8s.io/kustomize/kustomize/v5
 KUSTOMIZE_VERSION ?= v5.8.3
 # renovate: datasource=go depName=sigs.k8s.io/controller-tools
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 # renovate: datasource=go depName=github.com/boumenot/gocover-cobertura
-GOCOVER_VERSION ?= v1.5.0
+GOCOVER_VERSION ?= v1.6.0
 # renovate: datasource=go depName=github.com/onsi/ginkgo/v2
-GINKGO_VERSION ?= v2.36.0
+GINKGO_VERSION ?= v2.39.0
 # renovate: datasource=go depName=github.com/vektra/mockery/v3
 MOCKERY_VERSION ?= v3.9.2
 # renovate: datasource=github-releases depName=kyverno/chainsaw
 CHAINSAW_VERSION ?= v0.2.15
 # renovate: datasource=github-releases depName=helm/helm
-HELM_VERSION ?= v4.3.2
+HELM_VERSION ?= v4.3.3
 # renovate: datasource=go depName=github.com/arttor/helmify
 HELMIFY_VERSION ?= v0.4.20
 # renovate: datasource=go depName=github.com/google/go-licenses/v2
@@ -74,9 +74,9 @@ GO_LICENSES_VERSION ?= v2.0.1
 # renovate: datasource=go depName=github.com/google/addlicense
 ADDLICENSE_VERSION ?= v1.2.0
 # renovate: datasource=go depName=golang.org/x/vuln
-GOVULNCHECK_VERSION ?= v1.10.0
+GOVULNCHECK_VERSION ?= v1.11.0
 # renovate: datasource=go depName=github.com/mikefarah/yq/v4
-YQ_VERSION ?= v4.54.3
+YQ_VERSION ?= v4.55.1
 # renovate: datasource=go depName=sigs.k8s.io/controller-runtime/tools/setup-envtest
 ENVTEST_VERSION ?= v0.25.3
 

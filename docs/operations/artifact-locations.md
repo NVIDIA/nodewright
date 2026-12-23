@@ -54,7 +54,7 @@ To move a release installed from the NGC Helm repository onto the OCI chart, see
 
 ## CLI
 
-The CLI is built for Linux, macOS and Windows on amd64 and arm64. Every release is attached to its GitHub Release as archives with a `checksums.txt`; releases after `cli/v0.5.0` are also pushed, as the same binaries, to `ghcr.io/nvidia/nodewright/cli:<version>`, an index with one single-layer image per platform whose layer is a gzip tar holding `kubectl-nodewright` (`.exe` on Windows). Only the OCI artifact is signed and carries an SBOM and VEX; see [Installation](../user-guide/cli.md#installation).
+The CLI is built for Linux, macOS and Windows on amd64 and arm64. GitHub Releases provide archives and `checksums.txt`. After `cli/v0.5.0`, releases also ship as `ghcr.io/nvidia/nodewright/cli:<version>`. In the annotated binary format each platform's single layer is the corresponding release archive. The index and each platform manifest are signed. Each platform has its own SBOM and VEX. See [Installation](../user-guide/cli.md#installation) for the earlier format and Windows instructions.
 
 | Releases | Archive names | Installed as |
 | --- | --- | --- |
