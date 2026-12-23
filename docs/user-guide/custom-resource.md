@@ -414,14 +414,19 @@ spec:
 
 `runtimeRequired: true` declares that this NodeWright must be complete on a node
 before general workloads may run there. Nodes are expected to join the cluster
-already carrying the runtime-required taint; the operator removes it only once
-the work is done.
+already carrying the runtime-required taint. The operator removes that taint
+when the required work completes on the node, or during deletion cleanup when
+no other runtime-required NodeWright still selects it. See
+[Runtime Required](runtime-required.md#when-is-the-runtime-required-taint-removed-from-a-node)
+for the precise removal behavior.
 
 `autoTaintNewNodes` lets the operator apply that taint itself to **new** matching
 nodes — where "new" means a node carrying no `nodewright.nvidia.com/*`
 annotations. It is a one-way judgement: once the operator has touched a node, it
 is never "new" again, so this does not retroactively protect existing nodes and
-does not re-taint a node you have reset by hand.
+does not re-taint a node you have reset by hand. A NodeWright that is being
+deleted does not auto-taint new nodes, including while its deletion waits, for
+example on uninstall-enabled packages.
 
 Prerequisites, the taint key rename, and what `runtimeRequired` will *not* do:
 **[Runtime Required](runtime-required.md)**.
@@ -558,6 +563,12 @@ fields or a missing DeploymentPolicy. Creates with a cycle and any edit to
 
    Re-export if the resource version changed. The operator clears the condition
    and resumes processing after the graph is repaired.
+
+   On a NodeWright that is already being deleted, the repair resumes more than its
+   pending uninstalls. A node already in progress keeps running its packages, so a
+   package that never ran there and has no uninstall enabled can be applied before
+   the deletion finishes, and the deletion does not uninstall it. Deletion treats
+   every NodeWright this way; the repair is what lets it proceed.
 
 3. If only the legacy Skyhook exists, its spec is frozen: do not edit it or
    disable webhooks. Prepare a corrected **same-name NodeWright** from its
@@ -825,7 +836,7 @@ The verdict comes at the first failed run the operator observes once the restart
 
 The deadline bounds every other interrupt too, and is the backstop for one that hangs instead of failing. Interrupt Jobs created by an operator release without the retry budget carry no `restart-allowance` annotation and are bounded only by their deadline.
 
-Until the verdict, the failure shows only on the package's State, not on the node's Status: the node stays cordoned, drained, and `in_progress`, and a DeploymentPolicy batch containing it is not yet evaluated. `kubectl nodewright package status <package> --nodewright <name> -o wide` reports the package at stage `interrupt` (or `uninstall-interrupt`) with state `erroring` and a `RESTARTS` count that keeps rising, and the interrupt pod sits in `Init:CrashLoopBackOff` (`kubectl get pods -n <operator-namespace> -l nodewright.nvidia.com/interrupt=True`). A reboot interrupt's own shutdown can also show as `erroring` with `RESTARTS` at 1 once the node returns; that is expected, and the next invocation completes the stage.
+Until the verdict, the failure shows only on the package's State, not on the node's Status: the node stays cordoned, drained, and `in_progress`, and a DeploymentPolicy batch containing it is not yet evaluated. `kubectl nodewright package status <package> --nodewright <name> -o wide` reports the package at stage `interrupt` (or `uninstall-interrupt`) with state `erroring` and a `RESTARTS` count that keeps rising, and the interrupt pod sits in `Init:CrashLoopBackOff` (`kubectl get pods -n <operator-namespace> -l nodewright.nvidia.com/interrupt=True`). On a kubelet older than 1.29, which does not report `PodReadyToStartContainers` by default, a reboot interrupt's own shutdown can also show as `erroring` with `RESTARTS` at 1 once the node returns; that is expected, and the next invocation completes the stage.
 
 When the operator ends an interrupt for its retry budget, it emits a `Warning` event with reason `Interrupt` and action `RestartLimitExceeded` on both the Node and the NodeWright, naming the interrupt Job, and the Job is `Failed` with reason `BackoffLimitExceeded` and carries the annotation `nodewright.nvidia.com/restart-limit-exceeded` with the restart count it was ended at. An interrupt Job that reaches its deadline instead is `Failed` with reason `DeadlineExceeded`. Either way its pod is deleted when the Job fails, so its logs go with it; the last run's output stays in the agent's host-side logs on the node, under `<agentLogRoot>/<nodewright name>` (chart value `agentLogRoot`, operator env `AGENT_LOG_ROOT`, default `/var/log/skyhook`). A container that never started, such as one blocked on a missing ConfigMap, leaves no host log: its reason survives only in the pod's events until they expire, or in the NodeWright's `ImagePullFailed` event for an image that cannot be pulled. The node then reads `erroring`, its batch is evaluated, and `failureThreshold` counts it. The node stays cordoned and drained, and the failed Job stays in place so the stage does not run again on its own until one of the steps below, or until the failed Job's TTL (`JOB_TTL_FAILED`, chart value `jobTtlFailed`, default 24h) expires and the interrupt runs again.
 

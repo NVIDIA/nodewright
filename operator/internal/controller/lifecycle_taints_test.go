@@ -71,7 +71,7 @@ var _ = Describe("Lifecycle taint admission", func() {
 			node.SetStatus(v1alpha1.StatusWaiting)
 		}
 		Expect(state.GetSkyhook().Status.NodePriority).To(BeEmpty())
-		picked := NewNodePicker(testLogger, nil).SelectNodes(state)
+		picked := NewNodePicker(testLogger, nil).SelectNodes(state, nil, nil)
 		names := []string{}
 		for _, node := range picked {
 			names = append(names, node.GetNode().Name)
@@ -92,7 +92,7 @@ var _ = Describe("Lifecycle taint admission", func() {
 		for _, node := range state.GetNodes() {
 			node.SetStatus(v1alpha1.StatusWaiting)
 		}
-		picked := NewNodePicker(testLogger, nil).SelectNodes(state)
+		picked := NewNodePicker(testLogger, nil).SelectNodes(state, nil, nil)
 		Expect(picked).To(HaveLen(1))
 		Expect(picked[0].GetNode().Name).To(Equal(rebooting.Name))
 		Expect(picked[0].Upsert(pkg.PackageRef, pkg.Image, v1alpha1.StateInProgress, v1alpha1.StageInterrupt, 0, "")).To(Succeed())
@@ -108,8 +108,8 @@ var _ = Describe("Lifecycle taint admission", func() {
 			cluster, err = BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*state.GetSkyhook().NodeWright.DeepCopy()}}, nodes, &v1alpha1.DeploymentPolicyList{})
 			Expect(err).NotTo(HaveOccurred())
 			state = cluster.skyhooks[0]
-			IntrospectSkyhook(state, cluster.skyhooks, nil, testLogger)
-			picked = NewNodePicker(testLogger, nil).SelectNodes(state)
+			IntrospectSkyhook(state, cluster.skyhooks, nil, nil, testLogger)
+			picked = NewNodePicker(testLogger, nil).SelectNodes(state, nil, nil)
 			Expect(picked).To(HaveLen(1))
 			Expect(picked[0].GetNode().Name).To(Equal(rebooting.Name))
 			Expect(picked[0].Status()).NotTo(Equal(v1alpha1.StatusBlocked))
@@ -141,8 +141,7 @@ var _ = Describe("Lifecycle taint admission", func() {
 		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), SkyhookOperatorOptions{
 			Namespace: "nodewright", CopyDirRoot: "/var/lib/skyhook", AgentLogRoot: "/var/log/skyhook",
 			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
-			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3", PauseImage: "registry.k8s.io/pause:3.10",
-			MaxInterval:        10 * time.Minute,
+			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3", MaxInterval: 10 * time.Minute,
 			JobOperatorOptions: JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3},
 		})
 		Expect(err).NotTo(HaveOccurred())
@@ -167,7 +166,7 @@ var _ = Describe("Explicit lifecycle eviction timeout", func() {
 						Key: key, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: kptr.To(int64(60)),
 					}}},
 				})
-				opts := SkyhookOperatorOptions{Namespace: "nodewright", CopyDirRoot: "/var/lib/skyhook", AgentLogRoot: "/var/log/skyhook", RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule", AgentImage: "ghcr.io/nvidia/nodewright/agent:1.2.3", PauseImage: "registry.k8s.io/pause:3.10", JobOperatorOptions: JobOperatorOptions{JobStageTimeout: time.Hour, JobBackoffLimit: 3}}
+				opts := SkyhookOperatorOptions{Namespace: "nodewright", CopyDirRoot: "/var/lib/skyhook", AgentLogRoot: "/var/log/skyhook", RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule", AgentImage: "ghcr.io/nvidia/nodewright/agent:1.2.3", JobOperatorOptions: JobOperatorOptions{JobStageTimeout: time.Hour, JobBackoffLimit: 3}}
 				pkg := &v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "demo", Version: "1.0.0"}, Image: "example/demo"}
 				var job *batchv1.Job
 				if interrupt {
@@ -223,9 +222,9 @@ var _ = Describe("Lifecycle taints and current batch membership", func() {
 					pkg := nw.Spec.Packages["demo"]
 					Expect(node.Upsert(pkg.PackageRef, pkg.Image, packageState, stage, 0, "")).To(Succeed())
 				}
-				IntrospectNode(node, state, cluster.skyhooks, nil, testLogger)
+				IntrospectNode(node, state, cluster.skyhooks, nil, nil, testLogger)
 				Expect(node.Status() == v1alpha1.StatusBlocked).To(Equal(!want))
-				selected := NewNodePicker(testLogger, nil).SelectNodes(state)
+				selected := NewNodePicker(testLogger, nil).SelectNodes(state, nil, nil)
 				Expect(len(selected) == 1).To(Equal(want))
 			},
 				Entry("fresh unreachable node", v1alpha1.StatusWaiting, false, v1alpha1.Stage(""), v1alpha1.State(""), false, false, false, false),
@@ -274,9 +273,9 @@ var _ = Describe("Displaced node that later goes unreachable", func() {
 			node.SetStatus(v1alpha1.StatusWaiting)
 		}
 		pass := func() []string {
-			IntrospectSkyhook(state, cluster.skyhooks, nil, testLogger)
+			IntrospectSkyhook(state, cluster.skyhooks, nil, nil, testLogger)
 			names := []string{}
-			for _, node := range NewNodePicker(testLogger, nil).SelectNodes(state) {
+			for _, node := range NewNodePicker(testLogger, nil).SelectNodes(state, nil, nil) {
 				names = append(names, node.GetNode().Name)
 			}
 			return names

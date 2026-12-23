@@ -4,7 +4,7 @@ The current metrics supplied by the Operator are intended to be sufficient to de
 
 ## Deprecated: the `skyhook_*` metric names
 
-> **The `skyhook_*` metrics are deprecated and will be removed in operator v0.22.0.**
+> **The `skyhook_*` metrics are deprecated and will be removed in operator v0.23.0.**
 
 As part of the Skyhook to NodeWright rename, every metric moved from the `skyhook_` prefix to `nodewright_`, and the shared series label moved from `skyhook_name` to `nodewright_name`. Metric names and label keys are the identifiers you write into dashboards and alerting rules, so both sets are published side by side for a deprecation window rather than swapped in place:
 
@@ -15,7 +15,7 @@ As part of the Skyhook to NodeWright rename, every metric moved from the `skyhoo
 
 Both carry identical values and identical remaining labels, so a query migrates by swapping the prefix and the one label key. Nothing else changes.
 
-The legacy set is removed in **v0.22.0**, the same release that removes the legacy `skyhook.nvidia.com` API group (see [the migration guide](../getting-started/migration.md)), so there is one deadline to plan against rather than two. Everything documented below uses the current names.
+The legacy set is removed in **v0.23.0**, the same release that removes the legacy `skyhook.nvidia.com` API group (see [the migration guide](../getting-started/migration.md)), so there is one deadline to plan against rather than two. Everything documented below uses the current names.
 
 ### Opting out early
 
@@ -66,6 +66,7 @@ The deprecated collectors are then unregistered at startup and `skyhook_*` disap
  * `nodewright_pass_write_errors_total` : Counter of reboot-tracking writes a reconcile pass could not persist. The pass leaves the affected node out, continues for the other nodes, and retries soon. A rising rate means the apiserver is refusing or timing out these writes. Tags:
     * `nodewright_name` : The name of the NodeWright Custom Resource
     * `write` : Which write failed. One of reboot_node_reset, reboot_job_cleanup, reboot_boot_id. The first is the node state reset after a reboot. The second removes the previous boot's Jobs after the reset. The third records the new boot id in the NodeWright status.
+ * `nodewright_reconcile_auto_taints_total` : Counter of new nodes the reconcile pass applied the runtime-required taint to under `autoTaintNewNodes`, because they joined without it. Each one could take workloads until then. With [taint at registration](../user-guide/runtime-required.md#tainting-at-registration) enabled, a node that matched as it registered already has the taint and is never counted, so a rising rate means nodes are joining ungated: they match only on labels added after registration, or the policy is missing or failing. It also rises, by design, for a node that joins selected only by NodeWrights the policy leaves to the operator: ones whose selector has a `DoesNotExist` expression or a `NotIn` expression on a label the node registers without, and ones the operator has not picked up yet (see [what the policy does not cover](../user-guide/runtime-required.md#tainting-at-registration)). It also counts nodes that joined before the policy was enabled, or that a new NodeWright selects for the first time. No tags.
 
 ## Rollout Metrics (Deployment Policy)
 

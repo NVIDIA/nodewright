@@ -305,10 +305,10 @@ var wiringActions = []struct {
 	label     string
 	inputs    []string
 }{
-	{"./.github/actions/cosign-attest-multiplatform", "cosign-attest-multiplatform", []string{"index-digest"}},
+	{"./.github/actions/cosign-attest-multiplatform", "cosign-attest-multiplatform", []string{"index-digest", "sign-platforms"}},
 	{"./.github/actions/cosign-sign-sbom", "cosign-sign-sbom", []string{"subject-digest"}},
 	{"actions/attest-build-provenance", "attest-build-provenance", []string{"subject-digest", "subject-path"}},
-	{"./.github/actions/cosign-verify-release", "cosign-verify-release", []string{"subject-digest", "platform-digests"}},
+	{"./.github/actions/cosign-verify-release", "cosign-verify-release", []string{"subject-digest", "platform-digests", "verify-platform-signatures"}},
 }
 
 func workflowWiring(steps Steps) []evidenceWiring {
@@ -422,7 +422,7 @@ func renderEvidenceLayout(t *testing.T) string {
 
 	// Sectioned by job because each registry is published from its own job, and
 	// the same step id can name a different digest in each of them.
-	for _, path := range []string{operatorCIPath, agentCIPath, cliReleasePath, releasePath} {
+	for _, path := range []string{operatorCIPath, agentCIPath, cliReleasePath, releasePath, chartNGCPath} {
 		for _, job := range loadWorkflow(t, path).Jobs {
 			rows := workflowWiring(job.Job.Steps)
 			if len(rows) == 0 {

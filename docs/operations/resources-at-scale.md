@@ -15,7 +15,7 @@ For the equations below the variables are as follows:
 
 | item    | function |
 ----------|----------- 
-| request | max(256Mi, N * 0.45) |
+| request | max(256Mi, N * 0.4) |
 | limit   | max(N *.8* max(P * 0.4, 1), 512) |
 
 ## Soft memory limit
@@ -45,21 +45,86 @@ metrics port says how much is allocated but not which allocations. The manager c
 `net/http/pprof` endpoints for that. It is off by default.
 
 Set `PPROF_PORT` (chart: `controllerManager.manager.env.pprofPort`) to a loopback address, for
-example `127.0.0.1:6060`, and reach it with a port-forward. The Deployment is named after the
-chart's fullname (`nodewright` by default; `nameOverride` and `fullnameOverride` change it), not
-the release name:
+example `127.0.0.1:6060`, and port-forward to the leader pod. The chart runs two replicas and
+`deploy/` picks either one; both build the informer cache, but only the leader runs reconciles,
+so a profile of the standby misses reconcile-path allocations. The part of the reconcile Lease
+holder before the `_` is the pod name with pod networking and the node name with host networking.
+The commands below handle both cases and ignore pods that are not Running, Ready and
+non-terminating.
+
+In one terminal, select the leader and leave the port-forward running:
 
 ```bash
-kubectl -n <namespace> port-forward deploy/nodewright-controller-manager 6060:6060
-go tool pprof -top -sample_index=inuse_space http://127.0.0.1:6060/debug/pprof/heap
-go tool pprof -top -sample_index=alloc_space http://127.0.0.1:6060/debug/pprof/heap
-curl -s 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30' > cpu.pprof
+NAMESPACE='<namespace>'
+LEASE=3c22c1ae.nvidia.com
+LEADER_ID=$(kubectl -n "${NAMESPACE}" get lease "${LEASE}" -o jsonpath='{.spec.holderIdentity}')
+LEADER_HOST=${LEADER_ID%%_*}
+
+ready_controller_pod() {
+  kubectl -n "${NAMESPACE}" get pods -l control-plane=controller-manager \
+    --field-selector "$1,status.phase=Running" \
+    -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,DELETING:.metadata.deletionTimestamp' \
+    --no-headers | awk '$2 == "True" && $3 == "<none>" { print $1; exit }'
+}
+
+LEADER_POD=$(ready_controller_pod "metadata.name=${LEADER_HOST}")
+if [ -z "${LEADER_POD}" ]; then
+  LEADER_POD=$(ready_controller_pod "spec.nodeName=${LEADER_HOST}")
+fi
+if [ -z "${LEADER_POD}" ]; then
+  LEADER_POD=$(kubectl -n "${NAMESPACE}" get pods -l control-plane=controller-manager \
+    --field-selector status.phase=Running \
+    -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,DELETING:.metadata.deletionTimestamp' \
+    --no-headers | awk -v host="${LEADER_HOST}" \
+      '$2 == "True" && $3 == "<none>" && index($1, host) == 1 { print $1; exit }')
+fi
+if [ -z "${LEADER_POD}" ]; then
+  echo "No ready leader pod found" >&2
+else
+  printf 'Leader identity: %s\nLeader pod: %s\n' "${LEADER_ID}" "${LEADER_POD}"
+  kubectl -n "${NAMESPACE}" port-forward "pod/${LEADER_POD}" 6060:6060
+fi
 ```
 
-Two cautions:
+The prefix fallback covers a pod hostname truncated to 63 characters. If no pod is found and the
+nodes use a kubelet hostname override, compare `LEADER_HOST` with the operating-system hostname of
+the nodes running the controller-manager pods, then set `LEADER_POD` to the pod on the matching node
+and run the `port-forward` command.
+
+In a second terminal, copy the full identity printed above, capture the profiles and check that the
+same process still holds the Lease. If either check fails, stop the port-forward and repeat the pod
+selection and capture.
+
+```bash
+NAMESPACE='<namespace>'
+LEASE=3c22c1ae.nvidia.com
+PROFILED_LEADER='<leader identity printed by the first terminal>'
+CURRENT_LEADER=$(kubectl -n "${NAMESPACE}" get lease "${LEASE}" -o jsonpath='{.spec.holderIdentity}')
+if [ "${CURRENT_LEADER}" != "${PROFILED_LEADER}" ]; then
+  echo "Leader changed before capture; repeat the selection" >&2
+else
+  go tool pprof -top -sample_index=inuse_space http://127.0.0.1:6060/debug/pprof/heap
+  go tool pprof -top -sample_index=alloc_space http://127.0.0.1:6060/debug/pprof/heap
+  curl -s 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30' > cpu.pprof
+
+  CURRENT_LEADER=$(kubectl -n "${NAMESPACE}" get lease "${LEASE}" -o jsonpath='{.spec.holderIdentity}')
+  if [ "${CURRENT_LEADER}" != "${PROFILED_LEADER}" ]; then
+    echo "Leader changed during capture; discard the profiles and repeat the selection" >&2
+  fi
+fi
+```
+
+Cautions:
 
 * The endpoint is unauthenticated and the chart's NetworkPolicy allows all ingress, so bind to
   `127.0.0.1` only. A value such as `:6060` exposes heap and CPU profiles to every pod in the cluster.
+  With `useHostNetwork: true`, loopback is the node's rather than the pod's: the host and other
+  host-network pods on that node can reach the endpoint. A non-loopback bind also exposes the
+  endpoint on the node's addresses.
+* Determine whether leader election is enabled from
+  `controllerManager.manager.env.leaderElection`, not from Lease presence: a stale Lease can remain
+  after election is disabled. When it is disabled, run one replica, port-forward directly to that
+  pod or its Deployment, and run the three profile capture commands without the Lease checks.
 * Changing the env var restarts the manager and discards the heap you wanted to inspect. Enable it
   ahead of time on clusters where memory growth is expected, then profile once it has grown.
 
@@ -72,18 +137,27 @@ Two cautions:
 
 ## Exported metric series during the metrics deprecation window
 
-Between operator v0.18.0 and v0.22.0 every metric is published twice, once under the current
+Between operator v0.18.0 and v0.23.0 every metric is published twice, once under the current
 `nodewright_*` name and once under the deprecated `skyhook_*` name (see
 [docs/observability/metrics.md](../observability/metrics.md)). That roughly doubles the operator's exported series count
 for the duration of the window.
 
 This affects the Prometheus side rather than the operator: series count drives scrape payload size and
 Prometheus storage, and the equations above are driven by node and package count, not by series count.
-No change to the requests/limits below is needed. The legacy half disappears in v0.22.0.
+No change to the requests/limits below is needed. The legacy half disappears in v0.23.0.
 
 If the extra series are unwelcome and your dashboards and alerts already use the `nodewright_*` names,
 set `PUBLISH_LEGACY_METRICS=false` (chart: `controllerManager.manager.env.publishLegacyMetrics`) to
 unregister the deprecated collectors at startup and halve the count immediately.
+
+## Per-node metadata ConfigMaps
+
+`NODE_METADATA_CONFIGMAPS=true` (chart: `controllerManager.manager.env.nodeMetadataConfigMaps`) makes the
+operator keep one ConfigMap per node for each NodeWright that selects it, and its ConfigMap cache holds every
+one. On a cluster of a few thousand nodes and ten NodeWrights, they were about 18,400 of its 18,500
+ConfigMaps, and the cache held about 250 MB. The option is off by default, and nothing in NodeWright reads
+these ConfigMaps; turn it on only for a package that reads `${SKYHOOK_DIR}/node-metadata/`, and budget
+memory for it. See [Side-loading](../architecture/lifecycle.md#side-loading-what-a-script-can-actually-see).
 
 ## Helm chart
 
@@ -136,3 +210,23 @@ If the operator's memory is the constraint at scale, `jobTtlSucceeded` is the fi
 stages are the bulk of the population and the least interesting to keep. Note that the equations above
 were derived before package execution moved to Jobs and have not been re-measured with the Jobs informer
 in the cache, so treat them as a floor.
+
+## Measuring at scale with kwok
+
+`scripts/scale_test_kwok.sh` measures the operator against [kwok](https://kwok.sigs.k8s.io/) fake nodes, so a sizing run needs no machines for the nodes. kwok simulates the nodes, a workload of pods on them, and the pods of every package Job, which it completes at once. What the script measures is the operator itself: its informer caches, and its reconcile path while a NodeWright rolls out to every node.
+
+It needs kwok in the cluster with its fast stages, and the operator running with `PPROF_PORT` set. The comments at the top of the script give the commands. A run then looks like this:
+
+```bash
+scripts/scale_test_kwok.sh --nodes 500 --pods-per-node 30 --packages 2 --output results.csv
+```
+
+The CSV reports memory in MiB. Pass `--pid` to include RSS for a manager running on the same machine.
+
+* `idle` and `complete` request a garbage collection before reading `HeapAlloc` (live heap), `HeapInuse` and `Sys` from pprof.
+* `rollout_peak` summarizes samples taken during rollout with ordinary garbage collection. `heap_inuse_mib` is the highest observed `HeapInuse`, and `heap_alloc_mib` is the `HeapAlloc` from that sample. `sys_mib` and `rss_mib` each report their own sampled maximum. An empty set of peak memory fields means the rollout finished without a successful sample.
+* The pod count covers the cluster and the Job count covers the operator namespace. For `rollout_peak`, both counts and the timestamp are taken when completion is detected. This keeps cluster-wide pod listings out of the sampling loop.
+
+Each run prints its generated workload namespace. The NodeWright has the same name, and the nodes carry that name in their `nodewright.nvidia.com/scale-test` label. The script cleans up the run unless you pass `--keep`. For comparable measurements, run one test at a time on a clean test cluster and start a fresh manager for each run. To isolate the cost of retained Jobs, vary `controllerManager.manager.env.jobTtlSucceeded` (`JOB_TTL_SUCCEEDED` for a local manager) at fixed node, workload pod and package counts. Record the TTL with each result.
+
+The workload Deployment creates `nodes × pods-per-node` replicas. The scheduler chooses their distribution across the fake nodes. Each fake node advertises `pods-per-node + 250` pod slots to leave room for package Jobs and cluster DaemonSets. These workload pods have one container and no volumes, and the fake nodes have no image list in their status. Use the results to compare runs. Check sizing coefficients against representative workload objects and real cluster measurements before using them to set production limits.

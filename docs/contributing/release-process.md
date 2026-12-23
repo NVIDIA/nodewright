@@ -148,8 +148,8 @@ Every `operator/*`, `agent/*`, `chart/*`, and `cli/*` tag cut from a commit that
 | CLI | `nvcr.io/1070195845945670/nodewright/cli` |
 
 - **Images and the CLI are copied with their evidence, not rebuilt or re-signed.** The `publish-ngc` job in each of `operator-ci.yaml`, `agent-ci.yaml` and `cli-release.yaml` copies the released index from `ghcr.io` with `oras cp -r`, which brings the signature and every attestation along, including the SBOM and VEX on each platform manifest. It fails if the NGC index digest differs from the GHCR one, so the chart's digest pins hold for either registry, then verifies the copy. The evidence is the same signed material on both registries, and the commands under [Verify release signatures and attestations](#verify-release-signatures-and-attestations) work with `IMAGE` set to the NGC path. The `latest` tag is not moved in NGC staging.
-- **The chart is staged twice.** The `publish-chart-ngc` job copies the OCI chart from `ghcr.io` with `oras cp -r`, like the images, so it keeps the same digest and carries the same signature, SBOM and provenance; the job fails if the NGC digest differs from the GHCR one, then verifies the copy. It then uploads the same package bytes to the NGC Helm repository with the NGC CLI. That repository is not an OCI registry, so the chart there carries no cosign signature; its SLSA provenance is a GitHub attestation on the package file, checked with `gh attestation verify nodewright-<version>.tgz --repo NVIDIA/nodewright`.
-- **The NGC credential is confined to release refs.** The NGC jobs run in the `ngc-publish` GitHub environment. It holds the `NGC_API_KEY` secret, and its deployment policy admits the `operator/*`, `agent/*`, `chart/*` and `cli/*` tags plus the `release/*`, `release/agent/*` and `release/cli/*` branches. The branches are there only for the NGC job of `vex-reattest.yaml` (see [Correcting VEX on a released image](#correcting-vex-on-a-released-image)), and the environment's required-reviewer approval gates every run. Each NGC job runs after the GHCR publish and separately from it, so a failed NGC upload leaves the GHCR release intact and can be re-run on its own.
+- **The chart is staged twice, by its own workflow.** On a tag whose commit carries `chart-ngc-release.yml` (see [Patch Release Workflow](#patch-release-workflow) for older branches), once the chart is pushed and verified on `ghcr.io`, the release dispatches `chart-ngc-release.yml` on the chart tag, with the digest it pushed. The workflow stages only that digest, copying it by digest rather than by the GHCR version tag, and first verifies that it was signed by a release run for this tag, so a chart signed for any other tag cannot be written to NGC. It runs outside the release workflow so that its approval does not hold the docs: Publish Fern Docs runs only after the release workflow succeeds. Its `publish-chart-ngc` job copies the OCI chart from `ghcr.io` with `oras cp -r`, like the images, so it keeps the same digest and carries the same signature, SBOM and provenance; the job fails if the NGC digest differs from the GHCR one, then verifies the copy. It then uploads the package bytes from that verified chart to the NGC Helm repository with the NGC CLI. That repository is not an OCI registry, so the chart there carries no cosign signature; its SLSA provenance is a GitHub attestation on the package file, checked with `gh attestation verify nodewright-<version>.tgz --repo NVIDIA/nodewright`.
+- **The NGC credential is confined to release refs.** The NGC jobs run in the `ngc-publish` GitHub environment. It holds the `NGC_API_KEY` secret, and its deployment policy admits the `operator/*`, `agent/*`, `chart/*` and `cli/*` tags plus the `release/*`, `release/agent/*` and `release/cli/*` branches. The branches are there only for the NGC job of `vex-reattest.yaml` (see [Correcting VEX on a released image](#correcting-vex-on-a-released-image)), and the environment's required-reviewer approval gates every run. Each NGC job runs after the GHCR publish and separately from it, so a failed NGC upload leaves the GHCR release intact and can be re-run on its own. A chart staging run that failed, or whose approval was rejected or expired, is recovered by re-running it, or by dispatching it again on the tag with the released digest: `gh workflow run chart-ngc-release.yml --ref chart/v0.21.0 -f digest=sha256:...`. The dispatch itself still runs inside the release workflow, so if GitHub refuses it, the release run fails and its docs are skipped: dispatch the staging by hand as above, then dispatch Publish Fern Docs with the tag.
 
 The chart's image-pull defaults in `chart/values.yaml` point at `ghcr.io`. Every location an artifact has been published to over the project's history, including the frozen `skyhook` paths, is listed in [Artifact Locations](../operations/artifact-locations.md).
 
@@ -175,6 +175,8 @@ Patches stay on the existing release branch and follow the same rules as a minor
 A release branch cut before the `latest` check (#631) moves `:latest` to every operator or agent tag cut from it, including a patch to an older line after a newer minor has shipped. Cherry-pick that change onto the branch before tagging such a patch.
 
 Likewise, a release branch cut before NGC staging (#895) has no NGC jobs, so its tags publish to `ghcr.io` only. Cherry-pick that change onto the branch before tagging a patch that should reach NGC.
+
+A release branch cut before chart staging moved to its own workflow (#907) still runs `publish-chart-ngc` inside the release workflow, so its chart tags publish their docs only once that job is approved and succeeds. If the job fails or its approval is rejected or expires, re-run it, or dispatch Publish Fern Docs by hand with the tag. Cherry-pick the change onto the branch to stage its charts separately.
 
 The CLI has the same gap for its OCI artifact: a `release/cli/*` branch cut before CLI OCI publishing (#763), such as `release/cli/v0.5.x`, publishes archives on the GitHub Release only. Cherry-pick that change onto the branch before tagging a CLI patch, so the patch also reaches `ghcr.io/nvidia/nodewright/cli` and NGC staging.
 
@@ -408,7 +410,7 @@ Where possible, place a release tag on a commit that touches the component's own
 
 - [ ] CI/CD pipeline completes
 - [ ] Images and chart artifacts published successfully
-- [ ] NGC staging jobs (`publish-ngc`, `publish-chart-ngc`) succeeded
+- [ ] NGC staging jobs (`publish-ngc`, and for a chart the Stage Chart in NGC run) approved and succeeded
 - [ ] Test deployment with new version
 - [ ] For a final, its row added to the [release archive](releases.md)
 
@@ -476,7 +478,7 @@ The operator and agent images are multi-platform: the tag resolves to an index, 
 
 A signature and a provenance statement describe the artifact as a whole, and the index is what a user pulls, so they stay on the index. An SBOM and a VEX document each describe exactly one root filesystem, and the amd64 and arm64 images do not share one, so an SBOM on the index would describe neither child truthfully. This is the same subject policy the signing action documents in `.github/actions/cosign-attest-multiplatform/action.yml`.
 
-The consequence for anyone verifying a release: **the signature does not verify against a platform digest, and the SBOM is not found on the index digest.** Both are expected. Resolve both kinds of digest and point each check at the right one.
+For operator and agent images, **the signature does not verify against a platform digest, and the SBOM is not found on the index digest.** Both are expected. Resolve both kinds of digest and point each check at the right one.
 
 The OpenVEX document may legitimately contain zero statements. An empty `statements` array asserts that the maintainers claim no exceptions to what a scanner reports; it does not assert the image is clean. The reasoning, and why an empty projection is still worth publishing, is in the header of `.github/actions/cosign-attest-multiplatform/action.yml`.
 
@@ -632,11 +634,15 @@ done
 
 #### CLI
 
-The CLI is an index with one single-layer image per platform, for `linux`, `darwin` and `windows` on `amd64` and `arm64`. Each layer is a gzip tar holding only the `kubectl-nodewright` binary, the layout Homebrew uses for its bottles, so scanners and syft read it like any image; each manifest still sets `artifactType: application/vnd.nvidia.nodewright.cli.v1` so catalogs can tell it is the CLI. Its evidence follows the image layout, with each SBOM generated from the platform manifest it is attached to:
+The CLI has one image manifest per platform, covering Linux, macOS and Windows on amd64 and arm64. For annotated releases, the index and every manifest carry `com.nvidia.artifact.type=application/vnd.nvidia.binary.v1` and omit `artifactType`. Each index descriptor and its manifest agree on `com.nvidia.binary.path`, either `nodewright` or `nodewright.exe`. This lets scanners identify a single platform directly by digest.
+
+`make cli-release-build` uses GNU tar (`gtar` on macOS) and the commit timestamp to package each executable once. The OCI layer keeps that tar.gz unchanged. Its descriptor records the compressed archive checksum and file name. The image config records the uncompressed tar digest in `rootfs.diff_ids`. It includes an empty runtime config and a single history entry for the archive so scanners can match the layer to its build step.
+
+Verify the index signature and provenance, then the signature, SBOM and OpenVEX for every platform. Older releases such as `cli/v0.5.1-rc.2` only have an index signature, so omit the per-platform `cosign verify` for those versions.
 
 ```bash
 IMAGE=ghcr.io/nvidia/nodewright/cli
-TAG=latest   # or any CLI release after cli/v0.5.0
+TAG=vX.Y.Z   # Replace with an annotated CLI release
 IDENTITY='^https://github.com/NVIDIA/nodewright/\.github/workflows/cli-release\.yaml@refs/tags/cli/.*$'
 ISSUER='https://token.actions.githubusercontent.com'
 
@@ -655,6 +661,10 @@ cosign verify-attestation \
 for PLATFORM in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
   PLATFORM_DIGEST=$(crane digest --platform "${PLATFORM}" "${IMAGE}@${INDEX}")
 
+  cosign verify \
+    --certificate-identity-regexp "${IDENTITY}" \
+    --certificate-oidc-issuer "${ISSUER}" \
+    "${IMAGE}@${PLATFORM_DIGEST}"
   cosign verify-attestation \
     --certificate-identity-regexp "${IDENTITY}" \
     --certificate-oidc-issuer "${ISSUER}" \
@@ -668,7 +678,7 @@ for PLATFORM in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 
 done
 ```
 
-The release archives on the GitHub Release hold the same binaries but carry no signature of their own; verify the OCI artifact, or compare an archive's binary with the one in its platform's layer. The layer digest is the digest of the gzip tar, not of the binary, so extract it first: `oras pull --platform linux/amd64 "${IMAGE}@${INDEX}" && tar -xzf kubectl-nodewright.tar.gz`, then compare `sha256sum kubectl-nodewright` with the archive's `nodewright`.
+To check a GitHub download against a verified platform, compare `sha256sum` of the downloaded archive with `crane manifest "${IMAGE}@${PLATFORM_DIGEST}" | jq -r '.layers[0].digest'` for that platform. For the older layout the two archives differ, so compare the extracted executables instead.
 
 #### Helm chart
 
@@ -704,7 +714,7 @@ cosign verify-attestation \
 |----------|----------------------------------|----------------------|
 | GHCR operator image | `ghcr.io/nvidia/nodewright/operator@<index-digest>` | `ghcr.io/nvidia/nodewright/operator@<platform-digest>`, per platform |
 | GHCR agent image | `ghcr.io/nvidia/nodewright/agent@<index-digest>` | `ghcr.io/nvidia/nodewright/agent@<platform-digest>`, per platform |
-| GHCR CLI | `ghcr.io/nvidia/nodewright/cli@<index-digest>` | `ghcr.io/nvidia/nodewright/cli@<platform-digest>`, per platform |
+| GHCR CLI (platforms also signed for annotated releases) | `ghcr.io/nvidia/nodewright/cli@<index-digest>` | `ghcr.io/nvidia/nodewright/cli@<platform-digest>`, per platform |
 | GHCR Helm chart | `ghcr.io/nvidia/nodewright/charts/nodewright@<digest>` | same digest; no platforms, and no VEX |
 
 These are the same checks `.github/actions/cosign-verify-release` runs against each release before the workflow finishes.
@@ -908,7 +918,7 @@ Release branches cut before #1005 still stamp the newest final tags into the not
   - `agent/v*` → `agent/THIRD_PARTY_NOTICES.md`
   - `chart/v*` → root `THIRD_PARTY_NOTICES.md` (the combined rollup, since chart packages both images)
 
-  The workflow also attaches `checksums.txt`, the SHA-256 of that notices file keyed by its asset name, so `sha256sum -c checksums.txt` verifies the downloaded file. Releases published before the checksum step carry none. A tag push runs `release.yml` as it is at the tagged commit, so a release branch cut before the step attaches only the notices file to every tag cut from it. Cherry-pick the commit that added the step to `main` onto the branch before tagging a release that should carry `checksums.txt`.
+  GitHub shows each asset's SHA-256 on the release page.
 
 ## Rollback
 

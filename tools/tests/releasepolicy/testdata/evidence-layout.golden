@@ -26,6 +26,7 @@ openvex validate             -mode source
 openvex bind                 -digest @PLATFORM_DIGESTS
 openvex validate             -mode projection -digest @PLATFORM_DIGESTS
 cosign sign                  -> @INDEX_DIGEST      [--new-bundle-format=true, timeout 120s]
+cosign sign                  -> @PLATFORM_DIGESTS  [--new-bundle-format=true, timeout 120s]
 cosign attest cyclonedx      -> @PLATFORM_DIGESTS  [--new-bundle-format=true, timeout 120s]
 cosign attest openvex        -> @PLATFORM_DIGESTS  [--new-bundle-format=true, timeout 120s]
 
@@ -57,19 +58,23 @@ cosign-verify-release        platform-digests -> ${{ needs.create-manifest.outpu
 
 == .github/workflows/cli-release.yaml: publish-oci ==
 cosign-attest-multiplatform  index-digest   -> ${{ steps.digest.outputs.digest }}
+cosign-attest-multiplatform  sign-platforms -> true
 attest-build-provenance      subject-digest -> ${{ steps.digest.outputs.digest }}
 cosign-verify-release        subject-digest -> ${{ steps.digest.outputs.digest }}
 cosign-verify-release        platform-digests -> ${{ steps.attest.outputs.platform-digests }}
+cosign-verify-release        verify-platform-signatures -> true
 
 == .github/workflows/cli-release.yaml: publish-ngc ==
 cosign-verify-release        subject-digest -> ${{ steps.digest.outputs.digest }}
 cosign-verify-release        platform-digests -> ${{ needs.publish-oci.outputs.platform-digests }}
+cosign-verify-release        verify-platform-signatures -> true
 
 == .github/workflows/release.yml: publish-chart ==
 cosign-sign-sbom             subject-digest -> ${{ steps.push-chart.outputs.digest }}
 attest-build-provenance      subject-digest -> ${{ steps.push-chart.outputs.digest }}
 cosign-verify-release        subject-digest -> ${{ steps.push-chart.outputs.digest }}
 
-== .github/workflows/release.yml: publish-chart-ngc ==
+== .github/workflows/chart-ngc-release.yml: publish-chart-ngc ==
+cosign-verify-release        subject-digest -> ${{ steps.chart.outputs.digest }}
 cosign-verify-release        subject-digest -> ${{ steps.copy-oci.outputs.digest }}
-attest-build-provenance      subject-path   -> dist/${{ needs.publish-chart.outputs.name }}-${{ needs.publish-chart.outputs.version }}.tgz
+attest-build-provenance      subject-path   -> dist/${{ steps.chart.outputs.name }}-${{ steps.chart.outputs.version }}.tgz

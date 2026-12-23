@@ -590,6 +590,24 @@ spec:
             -s templates/skyhook_editor_role.yaml
         check:
           ($error != null): true
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            -s templates/nodewright_viewer_role.yaml
+        check:
+          ($error != null): true
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            -s templates/nodewright_editor_role.yaml
+        check:
+          ($error != null): true
 
   - name: rbac-viewer-role-enabled
     try:
@@ -631,6 +649,120 @@ spec:
             name: skyhook-editor-role
           EXPECTED
 
+  - name: rbac-nodewright-viewer-role-enabled
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        - name: CHAINSAW_BIN
+          value: ($CHAINSAW_BIN)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            --set 'rbac.createNodeWrightViewerRole=true' \
+            -s templates/nodewright_viewer_role.yaml > /tmp/rendered.yaml
+          cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+            --resource /tmp/rendered.yaml --file - --no-color --timeout 5s
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: nodewright-viewer-role
+          (length(rules)): 3
+          rules:
+          - (length(apiGroups)): 1
+            (length(resources)): 1
+            (length(verbs)): 3
+            apiGroups:
+            - nodewright.nvidia.com
+            resources:
+            - nodewrights
+            verbs:
+            - get
+            - list
+            - watch
+          - (length(apiGroups)): 1
+            (length(resources)): 1
+            (length(verbs)): 1
+            apiGroups:
+            - nodewright.nvidia.com
+            resources:
+            - nodewrights/status
+            verbs:
+            - get
+          - (length(apiGroups)): 1
+            (length(resources)): 1
+            (length(verbs)): 3
+            apiGroups:
+            - nodewright.nvidia.com
+            resources:
+            - deploymentpolicies
+            verbs:
+            - get
+            - list
+            - watch
+          EXPECTED
+
+  - name: rbac-nodewright-editor-role-enabled
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        - name: CHAINSAW_BIN
+          value: ($CHAINSAW_BIN)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            --set 'rbac.createNodeWrightEditorRole=true' \
+            -s templates/nodewright_editor_role.yaml > /tmp/rendered.yaml
+          cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+            --resource /tmp/rendered.yaml --file - --no-color --timeout 5s
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: nodewright-editor-role
+          (length(rules)): 3
+          rules:
+          - (length(apiGroups)): 1
+            (length(resources)): 1
+            (length(verbs)): 7
+            apiGroups:
+            - nodewright.nvidia.com
+            resources:
+            - nodewrights
+            verbs:
+            - create
+            - delete
+            - get
+            - list
+            - patch
+            - update
+            - watch
+          - (length(apiGroups)): 1
+            (length(resources)): 1
+            (length(verbs)): 1
+            apiGroups:
+            - nodewright.nvidia.com
+            resources:
+            - nodewrights/status
+            verbs:
+            - get
+          - (length(apiGroups)): 1
+            (length(resources)): 1
+            (length(verbs)): 7
+            apiGroups:
+            - nodewright.nvidia.com
+            resources:
+            - deploymentpolicies
+            verbs:
+            - create
+            - delete
+            - get
+            - list
+            - patch
+            - update
+            - watch
+          EXPECTED
+
   - name: image-pull-secret
     try:
     - script:
@@ -668,6 +800,29 @@ spec:
             -s templates/deployment.yaml
         check:
           "(contains($stdout, 'hostNetwork: true'))": true
+
+  - name: node-metadata-configmaps-off-by-default
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            -s templates/deployment.yaml \
+            | grep -A1 'name: NODE_METADATA_CONFIGMAPS' | grep -q 'value: "false"'
+
+  - name: node-metadata-configmaps-enabled
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            --set 'controllerManager.manager.env.nodeMetadataConfigMaps=true' \
+            -s templates/deployment.yaml \
+            | grep -A1 'name: NODE_METADATA_CONFIGMAPS' | grep -q 'value: "true"'
 
   - name: controller-manager-has-hostname-anti-affinity
     try:
@@ -1253,3 +1408,418 @@ spec:
             echo "expected 12 references to the overridden webhook service name, got $count"
             exit 1
           fi
+
+  ## ── Package policy ──────────────────────────────────────────────────
+  ## What the policy enforces is tested against a real apiserver in
+  ## operator/internal/packagepolicy; these steps cover rendering and values.
+
+  - name: package-policy-disabled-by-default
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          ## Off by default: the template renders nothing (-s exits non-zero).
+          if helm template test-release ${CHART} -n nodewright \
+               -s templates/package-policy.yaml 2>/dev/null; then
+            echo "ERROR: package-policy.yaml rendered while disabled"
+            exit 1
+          fi
+
+  - name: package-policy-adds-only-the-policy-and-binding
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          ## Enabling the policy adds exactly the policy and its binding: no
+          ## Roles, ClusterRoles or bindings are created for it.
+          cat > /tmp/pp-values.yaml <<'VALUES'
+          packagePolicy:
+            enabled: true
+            allow:
+              network: {rbac: true, images: ['nvcr\.io/nvidia/network-operator/.+']}
+          VALUES
+          helm template test-release ${CHART} -n nodewright | grep '^kind:' | sort > /tmp/pp-off.txt
+          helm template test-release ${CHART} -n nodewright -f /tmp/pp-values.yaml | grep '^kind:' | sort > /tmp/pp-on.txt
+          added=$(comm -13 /tmp/pp-off.txt /tmp/pp-on.txt | tr '\n' ' ')
+          if [ "$added" != "kind: ValidatingAdmissionPolicy kind: ValidatingAdmissionPolicyBinding " ]; then
+            echo "enabling packagePolicy added: '$added'"
+            exit 1
+          fi
+
+  - name: package-policy-renders
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        - name: CHAINSAW_BIN
+          value: ($CHAINSAW_BIN)
+        content: |
+          set -e
+          cat > /tmp/pp-values.yaml <<'VALUES'
+          packagePolicy:
+            enabled: true
+            deny:
+            - images: ['.*/shellscript']
+          VALUES
+          helm template test-release ${CHART} -n nodewright -f /tmp/pp-values.yaml \
+            -s templates/package-policy.yaml > /tmp/rendered.yaml
+          cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+            --resource /tmp/rendered.yaml --file - --no-color --timeout 5s
+          apiVersion: admissionregistration.k8s.io/v1
+          kind: ValidatingAdmissionPolicy
+          metadata:
+            name: nodewright-package-policy
+          spec:
+            failurePolicy: Fail
+            matchConstraints:
+              resourceRules:
+              - apiGroups: ["nodewright.nvidia.com"]
+                operations: ["CREATE", "UPDATE", "DELETE"]
+                resources: ["nodewrights"]
+              - apiGroups: ["skyhook.nvidia.com"]
+                operations: ["CREATE", "UPDATE"]
+                resources: ["skyhooks"]
+            matchConditions:
+            - name: exclude-nodewright-operator
+          EXPECTED
+          ## The binding shares the policy's name, so check it textually: chainsaw's
+          ## offline assert picks the first document with the expected name,
+          ## whatever its kind, which here is the policy.
+          grep -q '^kind: ValidatingAdmissionPolicyBinding$' /tmp/rendered.yaml &&
+            grep -q '^  policyName: nodewright-package-policy$' /tmp/rendered.yaml &&
+            grep -A1 '^  validationActions:$' /tmp/rendered.yaml | grep -q -- '^  - Deny$' || {
+              echo "binding missing or not Deny"
+              exit 1
+            }
+
+  ## The exemption names the operator's ServiceAccount as a string, so it must
+  ## be exactly the account the operator and the uninstall cleanup Job run as,
+  ## under any release name, fullnameOverride and namespace.
+  - name: package-policy-exempts-the-operator-serviceaccount
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          for args in "-n nodewright" "-n tenant-a --set fullnameOverride=custom"; do
+            for tpl in deployment cleanup-nodewrights-job; do
+              sa=$(helm template test-release ${CHART} $args -s templates/${tpl}.yaml \
+                | grep -m1 'serviceAccountName:' | awk '{print $2}')
+              ns=${args#-n }; ns=${ns%% *}
+              helm template test-release ${CHART} $args --set packagePolicy.enabled=true \
+                -s templates/package-policy.yaml \
+                | grep -qF "request.userInfo.username != \"system:serviceaccount:${ns}:${sa}\"" || {
+                  echo "policy does not exempt system:serviceaccount:${ns}:${sa} (${tpl}, ${args})"
+                  exit 1
+                }
+            done
+          done
+
+  - name: package-policy-mode-sets-validation-actions
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          for mode in Warn Audit; do
+            helm template test-release ${CHART} -n nodewright \
+              --set packagePolicy.enabled=true --set packagePolicy.mode=${mode} \
+              -s templates/package-policy.yaml | grep -A1 'validationActions:' | grep -q -- "- ${mode}" || {
+                echo "mode ${mode} did not reach the binding's validationActions"
+                exit 1
+              }
+          done
+
+  - name: package-policy-requires-kubernetes-1-30
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          if out=$(helm template test-release ${CHART} -n nodewright --kube-version 1.29.0 \
+              --set packagePolicy.enabled=true -s templates/package-policy.yaml 2>&1); then
+            echo "rendered on 1.29, want an error"
+            exit 1
+          fi
+          echo "$out" | grep -q 'packagePolicy.enabled requires Kubernetes 1.30 or newer' || {
+            echo "unexpected error: $out"
+            exit 1
+          }
+          helm template test-release ${CHART} -n nodewright --kube-version 1.30.0 \
+            --set packagePolicy.enabled=true -s templates/package-policy.yaml >/dev/null
+          ## The guard runs only when enabled: older clusters install as before.
+          helm template test-release ${CHART} -n nodewright --kube-version 1.27.0 >/dev/null
+
+  ## Each case is one values document that must fail to render, followed by a
+  ## fragment of the expected error.
+  - name: reject-invalid-package-policy
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          failed=0
+          while IFS='|' read -r values want; do
+            printf '%s\n' "$values" > /tmp/pp-case.yaml
+            if out=$(helm template test-release ${CHART} -n nodewright -f /tmp/pp-case.yaml 2>&1 >/dev/null); then
+              echo "accepted, want rejected: $values"
+              failed=1
+            elif ! echo "$out" | grep -qF -- "$want"; then
+              echo "rejected without '$want': $values: $out"
+              failed=1
+            fi
+          done <<'CASES'
+          packagePolicy: {enabled: true, allow: {r: {anyone: true, imgaes: ['x']}}}|additional properties 'imgaes' not allowed
+          packagePolicy: {enabled: true, bogus: 1}|additional properties 'bogus' not allowed
+          packagePolicy: {enabled: true, allow: {r: {anyone: true}}}|at '/packagePolicy/allow/r': 'anyOf' failed
+          packagePolicy: {enabled: true, allow: {r: {images: ['x']}}}|at '/packagePolicy/allow/r': 'anyOf' failed
+          packagePolicy: {enabled: true, allow: {r: {rbac: false, images: ['x']}}}|at '/packagePolicy/allow/r': 'anyOf' failed
+          packagePolicy: {enabled: true, allow: {r: {anyone: true, subjects: [{kind: User, name: a}], images: ['x']}}}|at '/packagePolicy/allow/r': 'not' failed
+          packagePolicy: {enabled: true, allow: {r: {anyone: true, rbac: true, images: ['x']}}}|at '/packagePolicy/allow/r': 'not' failed
+          packagePolicy: {enabled: true, allow: {r: {subjects: [{kind: ServiceAccount, name: a}], images: ['x']}}}|missing property 'namespace'
+          packagePolicy: {enabled: true, allow: {r: {subjects: [{kind: Robot, name: a}], images: ['x']}}}|'oneOf' failed
+          packagePolicy: {enabled: true, allow: {Bad_Name: {anyone: true, images: ['x']}}}|invalid propertyName 'Bad_Name'
+          packagePolicy: {enabled: true, allow: {r: {anyone: true, images: ['x'], operations: [Delete]}}}|value must be one of 'Add', 'Update', 'Remove'
+          packagePolicy: {enabled: true, deny: [{}]}|minProperties: got 0, want 1
+          packagePolicy: {enabled: true, deny: [{shas: ['sha256:abc']}]}|does not match pattern '^sha256:[0-9a-f]{64}$'
+          packagePolicy: {enabled: true, deny: [{images: []}]}|minItems
+          packagePolicy: {enabled: true, allow: {r: {subjects: [{kind: User, apiGroup: v1, name: a}], images: ['x']}}}|'oneOf' failed
+          packagePolicy: {enabled: true, rules: {r: {anyone: true, images: ['x']}}}|additional properties 'rules' not allowed
+          packagePolicy: {enabled: true, mode: Block}|value must be one of 'Deny', 'Warn', 'Audit'
+          packagePolicy: {enabled: true, deny: [{images: ['(']}]}|error parsing regexp
+          packagePolicy: {enabled: true, deny: [{images: ['\Qx']}]}|error parsing regexp
+          packagePolicy: {enabled: true, deny: [{images: ['a)(b']}]}|error parsing regexp
+          packagePolicy: {enabled: true, allow: {r: {anyone: true, images: ['x'], agentImages: ['[']}}}|error parsing regexp
+          CASES
+          exit $failed
+
+  - name: accept-valid-package-policy
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          failed=0
+          while IFS= read -r values; do
+            printf '%s\n' "$values" > /tmp/pp-case.yaml
+            if ! out=$(helm template test-release ${CHART} -n nodewright -f /tmp/pp-case.yaml \
+                -s templates/package-policy.yaml 2>&1); then
+              echo "rejected, want accepted: $values: $out"
+              failed=1
+            fi
+          done <<'CASES'
+          packagePolicy: {enabled: true}
+          packagePolicy: {enabled: true, deny: [{registries: ['docker\.io']}, {images: ['.*/shellscript']}, {versions: ['0\..*']}]}
+          packagePolicy: {enabled: true, allow: {tuning: {anyone: true, images: ['nvcr\.io/nvidia/nodewright-packages/tuning']}}}
+          packagePolicy: {enabled: true, allow: {gpu: {subjects: [{kind: ServiceAccount, namespace: gpu-operator, name: gpu-operator}, {kind: Group, name: g}, {kind: User, name: u}], registries: ['nvcr\.io']}}}
+          packagePolicy: {enabled: true, allow: {net: {rbac: true, subjects: [{kind: User, name: u}], images: ['x'], versions: ['1\..*'], operations: [Add, Remove], agentImages: ['a'], requireDigest: true}}}
+          packagePolicy: {enabled: true, allow: {pin: {rbac: true, images: ['x'], shas: ['sha256:1111111111111111111111111111111111111111111111111111111111111111']}}}
+          packagePolicy: {enabled: true, allow: {sa: {subjects: [{kind: ServiceAccount, apiGroup: '', namespace: ns, name: s}, {kind: User, apiGroup: rbac.authorization.k8s.io, name: u}], images: ['x']}}}
+          CASES
+          exit $failed
+
+  ## ── Runtime-required taint at registration ──────────────────────────
+  ## What the policy does to a registering node is tested against a real
+  ## apiserver in helm-taint-at-registration-test; these steps cover rendering
+  ## and values.
+
+  - name: taint-at-registration-disabled-by-default
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          if helm template test-release ${CHART} -n nodewright \
+               -s templates/taint-at-registration-policy.yaml 2>/dev/null; then
+            echo "ERROR: taint-at-registration-policy.yaml rendered while disabled"
+            exit 1
+          fi
+          ## An upgrade with --reuse-values renders with the previous release's
+          ## values, which have no runtimeRequired key: that must render too.
+          printf 'runtimeRequired: null\n' > /tmp/tar-values.yaml
+          helm template test-release ${CHART} -n nodewright -f /tmp/tar-values.yaml >/dev/null
+
+  - name: taint-at-registration-adds-only-the-policy-and-binding
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            | grep '^kind:' | sort > /tmp/tar-off.txt
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            --set runtimeRequired.taintAtRegistration.enabled=true | grep '^kind:' | sort > /tmp/tar-on.txt
+          added=$(comm -13 /tmp/tar-off.txt /tmp/tar-on.txt | tr '\n' ' ')
+          if [ "$added" != "kind: MutatingAdmissionPolicy kind: MutatingAdmissionPolicyBinding " ]; then
+            echo "enabling runtimeRequired.taintAtRegistration added: '$added'"
+            exit 1
+          fi
+
+  - name: taint-at-registration-renders
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        - name: CHAINSAW_BIN
+          value: ($CHAINSAW_BIN)
+        content: |
+          set -e
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            --set runtimeRequired.taintAtRegistration.enabled=true \
+            -s templates/taint-at-registration-policy.yaml > /tmp/rendered.yaml
+          cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+            --resource /tmp/rendered.yaml --file - --no-color --timeout 5s
+          apiVersion: admissionregistration.k8s.io/v1
+          kind: MutatingAdmissionPolicy
+          metadata:
+            name: nodewright-taint-at-registration
+          spec:
+            paramKind:
+              apiVersion: nodewright.nvidia.com/v1alpha1
+              kind: NodeWright
+            matchConstraints:
+              resourceRules:
+              - apiGroups: [""]
+                apiVersions: ["v1"]
+                operations: ["CREATE"]
+                resources: ["nodes"]
+            failurePolicy: Ignore
+            matchConditions:
+            - name: opted-in
+            - name: finalized-by-the-operator
+            - name: new-node
+            - name: not-already-gated
+            mutations:
+            - patchType: JSONPatch
+          EXPECTED
+          ## The policy names the operator's finalizer as a string, so it must be
+          ## exactly the one the operator adds.
+          finalizer=$(sed -n 's/^[[:space:]]*SkyhookFinalizer = "\(.*\)"$/\1/p' \
+            ../../../../operator/internal/controller/nodewright_controller.go)
+          [ -n "$finalizer" ] && grep -qF "f == \"$finalizer\"" /tmp/rendered.yaml || {
+            echo "the policy does not require the operator's finalizer '$finalizer'"
+            exit 1
+          }
+          ## A NodeWright keeps the operator's finalizer while its uninstall
+          ## packages run, so the finalizer condition alone admits one that is
+          ## being deleted.
+          grep -qF '!has(params.metadata.deletionTimestamp)' /tmp/rendered.yaml || {
+            echo "the policy does not skip a NodeWright that is being deleted"
+            exit 1
+          }
+          ## The binding shares the policy's name, so check it textually: chainsaw's
+          ## offline assert picks the first document with the expected name.
+          grep -q '^kind: MutatingAdmissionPolicyBinding$' /tmp/rendered.yaml &&
+            grep -q '^  policyName: nodewright-taint-at-registration$' /tmp/rendered.yaml &&
+            grep -A2 '^  paramRef:$' /tmp/rendered.yaml | grep -q '^    selector: {}$' &&
+            grep -A2 '^  paramRef:$' /tmp/rendered.yaml | grep -q '^    parameterNotFoundAction: Allow$' || {
+              echo "binding missing, or not bound to every NodeWright with Allow"
+              exit 1
+            }
+
+  ## Each case is a runtimeRequiredTaint value, then the taint the policy must
+  ## append, the key and effect it must treat as already gated, and the marker
+  ## it must add. The taint has to follow the chart value, not the default.
+  - name: taint-at-registration-follows-the-runtime-required-taint
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          failed=0
+          while IFS='|' read -r taint appended gated marker; do
+            out=$(helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+              --set runtimeRequired.taintAtRegistration.enabled=true \
+              --set-string controllerManager.manager.env.runtimeRequiredTaint="$taint" \
+              -s templates/taint-at-registration-policy.yaml)
+            for want in "value: $appended}" "value: [$appended]}" "$gated" "jsonpatch.escapeKey(\"$marker\")" "{\"$marker\": \"true\"}"; do
+              if ! printf '%s\n' "$out" | grep -qF -- "$want"; then
+                echo "$taint: rendered without '$want'"
+                failed=1
+              fi
+            done
+            ## The legacy taint stays recognised whatever the chart value is.
+            printf '%s\n' "$out" | grep -qF '(t.key == "skyhook.nvidia.com" && t.effect == "NoSchedule")' || {
+              echo "$taint: the legacy taint is not treated as already gated"
+              failed=1
+            }
+          done <<'CASES'
+          nodewright.nvidia.com=runtime-required:NoSchedule|Object.spec.taints{key: "nodewright.nvidia.com", value: "runtime-required", effect: "NoSchedule"}|(t.key == "nodewright.nvidia.com" && t.effect == "NoSchedule")|nodewright.nvidia.com/autoTaint_nodewright.nvidia.com
+          gate.example.com=pending:PreferNoSchedule|Object.spec.taints{key: "gate.example.com", value: "pending", effect: "PreferNoSchedule"}|(t.key == "gate.example.com" && t.effect == "PreferNoSchedule")|nodewright.nvidia.com/autoTaint_gate.example.com
+          gate:NoExecute|Object.spec.taints{key: "gate", effect: "NoExecute"}|(t.key == "gate" && t.effect == "NoExecute")|nodewright.nvidia.com/autoTaint_gate
+          gate=:NoSchedule|Object.spec.taints{key: "gate", effect: "NoSchedule"}|(t.key == "gate" && t.effect == "NoSchedule")|nodewright.nvidia.com/autoTaint_gate
+          CASES
+          exit $failed
+
+  - name: taint-at-registration-requires-kubernetes-1-36
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          if out=$(helm template test-release ${CHART} -n nodewright --kube-version 1.35.0 \
+              --set runtimeRequired.taintAtRegistration.enabled=true \
+              -s templates/taint-at-registration-policy.yaml 2>&1); then
+            echo "rendered on 1.35, want an error"
+            exit 1
+          fi
+          echo "$out" | grep -q 'runtimeRequired.taintAtRegistration.enabled requires Kubernetes 1.36 or newer' || {
+            echo "unexpected error: $out"
+            exit 1
+          }
+          helm template test-release ${CHART} -n nodewright --kube-version 1.36.0 \
+            --set runtimeRequired.taintAtRegistration.enabled=true \
+            -s templates/taint-at-registration-policy.yaml >/dev/null
+          ## The guard runs only when enabled: older clusters install as before.
+          helm template test-release ${CHART} -n nodewright --kube-version 1.27.0 >/dev/null
+
+  - name: reject-invalid-runtime-required
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          set -e
+          failed=0
+          while IFS='|' read -r values want; do
+            printf '%s\n' "$values" > /tmp/tar-case.yaml
+            if out=$(helm template test-release ${CHART} -n nodewright -f /tmp/tar-case.yaml 2>&1 >/dev/null); then
+              echo "accepted, want rejected: $values"
+              failed=1
+            elif ! echo "$out" | grep -qF -- "$want"; then
+              echo "rejected without '$want': $values: $out"
+              failed=1
+            fi
+          done <<'CASES'
+          runtimeRequired: {taintAtRegistration: {enabld: true}}|additional properties 'enabld' not allowed
+          runtimeRequired: {bogus: 1}|additional properties 'bogus' not allowed
+          runtimeRequired: {taintAtRegistration: {enabled: "true"}}|got string, want boolean
+          CASES
+          exit $failed

@@ -19,7 +19,7 @@ Maintainers, decision-making, and the process for becoming a maintainer are docu
 
 - **Bug reports**: Use the [bug report template](https://github.com/NVIDIA/nodewright/issues/new?template=bug_report_form.yml).
 - **Feature requests**: Use the [feature request template](https://github.com/NVIDIA/nodewright/issues/new?template=feature_request_form.yml).
-- **Questions**: Use [GitHub Discussions](https://github.com/NVIDIA/nodewright/discussions).
+- **Questions**: Use [GitHub Discussions](https://github.com/NVIDIA/nodewright/discussions), or [join the DSX AI Factory Slack](https://inviter.co/dsx-ai-factory), then open the [#nodewright channel](https://dsx-ai-factory.slack.com/archives/C0CF3B0Q64V).
 - **Security vulnerabilities**: Do **not** file a public issue. See [SECURITY.md](SECURITY.md).
 
 ### Issue priority
@@ -89,7 +89,9 @@ Three exceptions:
 - **Automated dependency updates** from Renovate and Dependabot need no issue.
 - **Security vulnerabilities never start with a public issue.** Report them through [SECURITY.md](SECURITY.md) instead. PSIRT owns triage and the disclosure date and will coordinate the fix with you, including the pull request itself, so that nothing reveals the issue before the embargo lifts.
 
-Reference the issue in your PR description (`closes #1234`) so it closes on merge. Note that this ONLY applies to public issues and PRs closing security MUST NOT reference the non-public security issue.
+A change that moves a responsibility between components, changes lifecycle semantics, changes a public contract in a way that is hard to reverse, or sets a pattern later changes must follow starts with an [architecture decision record](docs/designs/README.md): the ADR is the first pull request on the issue, and the code follows once it is accepted.
+
+Reference the issue in your PR description (`closes #<issue>`) so it closes on merge. An ADR pull request is the exception: it uses `refs #<issue>`, so the issue stays open until the implementation pull request closes it. Note that this ONLY applies to public issues and PRs closing security MUST NOT reference the non-public security issue.
 
 1. Fork the repository and create a branch from `main`.
 2. Make your changes, then run the tests and linters locally. This is a requirement, not a suggestion; see [Running the CI checks locally](#running-the-ci-checks-locally) for the commands and for why running them yourself is faster than waiting on CI.
@@ -171,7 +173,7 @@ We welcome the use of AI tools (e.g., Claude, GitHub Copilot, ChatGPT) to help y
 
 - **Full accountability**: By submitting a PR, you (the human author) accept full responsibility for the code: its correctness, security, maintainability, and license compliance. "The AI wrote it" is not an acceptable explanation for bugs or security flaws.
 - **Understand what you submit**: Do not submit AI-generated code you do not fully understand. Reviewers expect you to explain and defend every line of code in your PR.
-- **Follow the project rules**: Coding assistants must follow the guidance in [`.claude/CLAUDE.md`](.claude/CLAUDE.md) (symlinked as [`AGENTS.md`](AGENTS.md)), including running `make fmt`, `make test`, and keeping `docs/` in sync.
+- **Follow the project rules**: Coding assistants must follow the guidance in [`.claude/CLAUDE.md`](.claude/CLAUDE.md) (symlinked as [`AGENTS.md`](AGENTS.md)) and the area rules it indexes in `.claude/rules/` (see [agent rules](docs/contributing/agent-rules.md)), including running `make fmt`, `make test`, and keeping `docs/` in sync.
 - **Say so, and say what you verified**: If an AI tool wrote a meaningful part of the change, note that in the pull request, and state which tests and linters you ran and which you could not. Both belong in the pull request body, not in a reply after someone asks. We are not trying to discourage the tooling; we are trying to know how much of the verification burden has already been carried, because a change nobody has run is a change the reviewer has to run.
 
 ## Extending NodeWright

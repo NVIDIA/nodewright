@@ -105,6 +105,16 @@ controllerManager:
       ## shutdown restarts it; jobStageTimeout bounds it instead. See "A failing interrupt" under
       ## stageTimeout in docs/user-guide/custom-resource.md.
       jobBackoffLimit: "3"
+      ## nodeMetadataConfigMaps: "true" keeps a <nodewright>-<node>-metadata ConfigMap for each node
+      ## a NodeWright selects, holding the node's labels and annotations and the NodeWright's
+      ## packages, and mounts it into package pods, where a script reads it at
+      ## ${SKYHOOK_DIR}/node-metadata/. Off by default: nothing in NodeWright reads these files, and
+      ## on a large cluster they are most of its ConfigMaps, all held in the operator's cache. With
+      ## "false" the operator writes and mounts none, and deletes the ones it wrote before. Set
+      ## "true" only if one of your packages reads ${SKYHOOK_DIR}/node-metadata/. Like jobStageTimeout,
+      ## the mount is fixed when a stage's Job is created: turning it on does not add it to a stage
+      ## already running. Clear that Job (`kubectl nodewright package rerun`) to apply it there.
+      nodeMetadataConfigMaps: "false"
       ## MIGRATION-SHIM (skyhook.nvidia.com -> nodewright.nvidia.com rename):
       ## publishLegacyMetrics: "true" keeps the deprecated skyhook_* metric series exported alongside
       ## the current nodewright_* ones, so existing Grafana dashboards and Prometheus alerts keep
@@ -122,12 +132,10 @@ controllerManager:
       ## `skyhook.nvidia.com` keeps working. Update that provisioning config before the removal release; see
       ## docs/user-guide/runtime-required.md.
       runtimeRequiredTaint: nodewright.nvidia.com=runtime-required:NoSchedule
-      ## puaseImage: is the image used for the pause container in the operator controller.
-      pauseImage: registry.k8s.io/pause:3.10
     image:
       repository: ghcr.io/nvidia/nodewright/operator
-      tag: "v0.21.0" ## if both tag and digest are omitted, defaults to the chart appVersion
-      digest: "sha256:d9ff4e5bd44e21b24baf727f8e2a0b57f0d5f4cf17b9a90b2a4b307930b238cd" # manifest list digest (multi-arch) on ghcr.io/nvidia/nodewright/operator:v0.21.0
+      tag: "v0.22.0" ## if both tag and digest are omitted, defaults to the chart appVersion
+      digest: "sha256:cd2a5f4c4240b81de9bf150c643696af8e03bea2eab416c7839ef2c8751d1e66" # manifest list digest (multi-arch) on ghcr.io/nvidia/nodewright/operator:v0.22.0
     ## agentImage: is the image used for the agent container. This image is the default for this install, but can be overridden in the CR at package level.
     agent:
       repository: ghcr.io/nvidia/nodewright/agent
@@ -173,6 +181,8 @@ webhookService:
 rbac:
   createSkyhookViewerRole: false
   createSkyhookEditorRole: false
+  createNodeWrightViewerRole: false
+  createNodeWrightEditorRole: false
 ## imagePullSecret: is the secret used to pull the operator controller image, agent image, and package images.
 imagePullSecret: ""
 ## useHostNetwork: Whether the Operator pods should use hostNetwork: true or false
@@ -248,3 +258,50 @@ limitRange:
   defaultRequest:
     cpu: "250m"
     memory: "256Mi"
+
+## packagePolicy: opt-in allow and deny rules on NodeWright package changes,
+## enforced by the kube-apiserver through a ValidatingAdmissionPolicy that this
+## chart renders. Off by default, and renders nothing while off. Requires
+## Kubernetes 1.30 or newer when enabled. The chart creates no Roles or bindings
+## for it. See docs/security/package-policy.md for the full model and examples.
+packagePolicy:
+  ## enabled: render the policy.
+  enabled: false
+  ## mode: Deny refuses violating writes; Warn admits them with a warning;
+  ## Audit admits them and records an audit annotation.
+  mode: Deny
+  ## deny: always wins, for every requester but the operator, which is exempt
+  ## except when it updates a NodeWright's spec. Its migration mirror can
+  ## re-create a NodeWright from a legacy Skyhook the policy never checked, so
+  ## delete migrated legacy Skyhooks before relying on deny; see "What the
+  ## policy covers" in docs/security/package-policy.md. Each entry sets any of
+  ## registries, images and versions (RE2 regexes matched against the whole
+  ## string) and shas (exact sha256:<64 hex> digests); every field an entry sets
+  ## must match. An entry that sets only registries and/or images also applies
+  ## to a package's agentImageOverride. Removing a package is never denied.
+  ##   - registries: ['docker\.io']
+  ##   - images: ['.*/shellscript']
+  deny: []
+  ## allow: empty means anything not denied is allowed. Adding the first allow
+  ## rule switches to allow-list mode: adding or changing a package no allow rule
+  ## covers is denied (removing it is not). Keys are DNS-label names. Each rule grants with exactly one of
+  ## `anyone: true`, or `subjects` and/or `rbac: true`, and sets registries
+  ## and/or images, plus optional versions, shas, operations (default Add,
+  ## Update, Remove), agentImages and requireDigest.
+  ##   gpu-drivers:
+  ##     subjects:
+  ##     - {kind: ServiceAccount, namespace: gpu-operator, name: gpu-operator}
+  ##     images: ['nvcr\.io/nvidia/gpu-operator/(driver|toolkit)']
+  allow: {}
+
+runtimeRequired:
+  ## taintAtRegistration: apply controllerManager.manager.env.runtimeRequiredTaint
+  ## to a new node as it registers, through a MutatingAdmissionPolicy the
+  ## kube-apiserver evaluates, instead of on the operator's next reconcile, so
+  ## nothing can schedule on it in between. Covers the nodes autoTaintNewNodes
+  ## would taint, for NodeWrights with runtimeRequired and autoTaintNewNodes
+  ## set, judged on the labels the node registers with. Off by default, and
+  ## renders nothing while off. Requires Kubernetes 1.36 or newer when enabled.
+  ## See docs/user-guide/runtime-required.md.
+  taintAtRegistration:
+    enabled: false

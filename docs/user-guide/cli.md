@@ -68,7 +68,7 @@ The CLI requires **operator version v0.8.0 or later** for full functionality of 
 | Command | v0.7.x and earlier | v0.8.0+ |
 |---------|-------------------|---------|
 | `version` | ✅ Full | ✅ Full |
-| `node status` | ✅ Full | ✅ Full |
+| `node status` | ✅ Full (`NODE-STATUS` and `BOOTSTRAPPED` read `unknown`) | ✅ Full (`NODE-STATUS` and `BOOTSTRAPPED` need v0.22.0+, see [Node Status Columns](#node-status-columns)) |
 | `node list` | ✅ Full | ✅ Full |
 | `node reset` | ✅ Full | ✅ Full |
 | `node ignore/unignore` | ✅ Full | ✅ Full |
@@ -78,7 +78,7 @@ The CLI requires **operator version v0.8.0 or later** for full functionality of 
 | `reset` | ✅ Full | ✅ Full |
 | `reset --package` | ✅ Full (v0.7.5+) | ✅ Full |
 | `update-state` | ✅ Full (v0.7.5+) — see note | ✅ Full — see note |
-| `deployment-policy reset` | ❌ Not supported | ✅ Full |
+| `deployment-policy reset` | ❌ Not supported | ✅ Full — see note on `--clear-stale-erroring` |
 | `pause` | ❌ Not supported | ✅ Full — stop strength varies, see note |
 | `resume` | ❌ Not supported | ✅ Full |
 | `disable` | ❌ Not supported | ✅ Full |
@@ -105,6 +105,11 @@ The CLI requires **operator version v0.8.0 or later** for full functionality of 
 > recognise will leave the package in a state the operator can't progress
 > from. Confirm the stage/state values are valid for your operator before
 > running these commands.
+>
+> **Note on `deployment-policy reset --clear-stale-erroring`:** it writes only
+> node metadata the operator already reads, so it runs against any v0.8.0+
+> operator. It is a lasting fix only on operators after v0.19.0: earlier ones
+> mark the node `erroring` again on the next failed attempt.
 
 ### Breaking Change: Pause/Disable Mechanism
 
@@ -128,7 +133,7 @@ The CLI's `pause`, `resume`, `disable`, and `enable` commands set these annotati
 
 ## Installation
 
-Each CLI release is published as an OCI artifact, `ghcr.io/nvidia/nodewright/cli:<version>`, with one binary per platform (Linux, macOS and Windows on amd64 and arm64), and as archives on the [GitHub releases page](https://github.com/NVIDIA/nodewright/releases) under `cli/*` tags. Both hold the same binaries. `latest` is the newest stable release. `cli/v0.5.0` and earlier exist only as archives.
+Each CLI release is published as an OCI artifact, `ghcr.io/nvidia/nodewright/cli:<version>`, with one binary per platform (Linux, macOS and Windows on amd64 and arm64), and as archives on the [GitHub releases page](https://github.com/NVIDIA/nodewright/releases) under `cli/*` tags. For releases with the binary annotations, the OCI layer is the exact release archive and its digest matches the entry in `checksums.txt`. `latest` is the newest stable release. `cli/v0.5.0` and earlier exist only as archives.
 
 ### Install script (Linux and macOS)
 
@@ -145,12 +150,15 @@ The script needs only `curl`, `tar`, `gzip` and a SHA-256 tool. It checks what i
 ### oras
 
 ```bash
-oras pull --platform darwin/arm64 ghcr.io/nvidia/nodewright/cli:latest
-tar -xzf kubectl-nodewright.tar.gz
-mv kubectl-nodewright /usr/local/bin/   # or another directory in $PATH
+VERSION=vX.Y.Z  # Replace with the CLI version to install
+oras pull --platform darwin/arm64 "ghcr.io/nvidia/nodewright/cli:${VERSION}"
+tar -xzf "nodewright_${VERSION}_darwin_arm64.tar.gz"
+mv nodewright /usr/local/bin/kubectl-nodewright
 ```
 
-Each platform is a one-layer image whose layer, `kubectl-nodewright.tar.gz`, holds the executable binary. On Windows use `--platform windows/amd64` (or `windows/arm64`) and extract with the built-in `tar`; the file is `kubectl-nodewright.exe`.
+On Windows, select `windows/amd64` or `windows/arm64`. Extract the `.tar.gz` with the built-in `tar` and rename `nodewright.exe` to `kubectl-nodewright.exe`.
+
+Earlier OCI releases such as `cli/v0.5.1-rc.2` return `kubectl-nodewright.tar.gz` with the plugin already named `kubectl-nodewright` (`kubectl-nodewright.exe` on Windows). The current install script handles both archive layouts.
 
 ### Release archives
 
@@ -172,7 +180,7 @@ kubectl nodewright version --client-only
 
 ### Verify a release
 
-The OCI artifact carries the same evidence as the operator and agent images: a cosign signature and SLSA provenance on the index, and a CycloneDX SBOM and an OpenVEX document on each platform's manifest. See [Verify release signatures and attestations](../contributing/release-process.md#verify-release-signatures-and-attestations).
+The signed index carries SLSA provenance. Each platform manifest in the annotated format carries its own signature, CycloneDX SBOM and OpenVEX document. See [Verify release signatures and attestations](../contributing/release-process.md#verify-release-signatures-and-attestations).
 
 ## Usage Structure
 
@@ -426,6 +434,9 @@ kubectl nodewright deployment-policy reset gpu-init --confirm
 # Preview what would be reset (dry-run)
 kubectl nodewright deployment-policy reset gpu-init --dry-run
 
+# Recover nodes with a stale erroring status, then reset batch state
+kubectl nodewright deployment-policy reset gpu-init --clear-stale-erroring --confirm
+
 # Using the short alias
 kubectl nodewright dp reset gpu-init --confirm
 ```
@@ -442,6 +453,7 @@ It keeps the node ordering state (`NodeOrderOffset` and `NodePriority`), so `SKY
 | Flag | Description |
 |------|-------------|
 | `--confirm, -y` | Skip confirmation prompt |
+| `--clear-stale-erroring` | First set nodes whose status reads `erroring` although no package on them failed back to `waiting`. See [Node stuck `erroring`](deployment-policy.md#node-stuck-erroring-after-a-failed-attempt-succeeded-on-retry-operator-v0190-and-earlier) |
 
 **When to use**:
 
@@ -501,6 +513,34 @@ Against an operator that predates `spec.runtimeRequiredCordonAfter` the annotati
 is never set, so `RUNTIME-REQUIRED-CORDON` reads `false` on every node. That is
 accurate, not degraded — no such cordon can exist — so the columns need no operator
 version gate.
+
+`node status` also reports two node-level columns, the same on every row for a node.
+They appear in the default table, in `-o wide`, and as fields in `-o json` / `-o yaml`.
+`-o wide` adds `BOOTSTRAPPED-AT`:
+
+| Column | JSON field | Meaning |
+|--------|------------|---------|
+| `NODE-STATUS` | `nodeStatus` | The node's `nodewright.nvidia.com/status` label: its Status across every NodeWright that selects it and is not disabled. See [Node-level signals](../architecture/operator-status.md#node-level-signals). |
+| `BOOTSTRAPPED` | `bootstrapped` | `true` when the node carries `nodewright.nvidia.com/bootstrapped=true`, which the operator sets the first time `NODE-STATUS` is `complete` and never removes. `false` when the node carries the status label but not that one. |
+| `BOOTSTRAPPED-AT` | `bootstrappedAt` | The `nodewright.nvidia.com/bootstrappedAt` annotation: when the node was bootstrapped, in RFC 3339. Empty, and left out of the JSON, on a node that is not. |
+
+Only operator v0.22.0 and later write these keys, and they write the status label on
+every node a NodeWright counts on. A node without it reads `unknown` in `NODE-STATUS`:
+its operator may predate the keys, or no NodeWright that is not disabled selects it.
+`BOOTSTRAPPED` reads `true` on any node with `nodewright.nvidia.com/bootstrapped=true`.
+On any other node it reads `false` if the node carries the status label, and `unknown`,
+not `false`, if it does not.
+
+A node with the status label or `nodewright.nvidia.com/bootstrapped=true` but no
+package state still gets one row. It has no NodeWright: `-` in
+`SKYHOOK`, `STATUS` and `PACKAGES`, and in the package columns of `-o wide`, and an
+empty `skyhookName` in `-o json` / `-o yaml`. `--nodewright` leaves those rows out.
+
+Deleting a NodeWright does not by itself leave a node in that state. The deletion keeps
+the node's package state for every package it did not uninstall, since those files are
+still on the host (see [CR Deletion](uninstall.md#cr-deletion-finalizer)), so the node
+keeps a row for the deleted NodeWright. That row goes away once
+`kubectl nodewright node reset <node> --nodewright <name>` clears the state.
 
 #### Node Flags
 

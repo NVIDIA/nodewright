@@ -59,7 +59,6 @@ var _ = Describe("JobReconcile", func() {
 			AgentLogRoot:         "/var/log/skyhook",
 			RuntimeRequiredTaint: "skyhook.nvidia.com=runtime-required:NoSchedule",
 			AgentImage:           "ghcr.io/nvidia/skyhook/agent:1.2.3",
-			PauseImage:           "registry.k8s.io/pause:3.10",
 			MaxInterval:          10 * time.Minute,
 			JobOperatorOptions: JobOperatorOptions{
 				JobTTLSucceeded: time.Hour,
@@ -709,10 +708,12 @@ var _ = Describe("JobReconcile", func() {
 			return node
 		}
 
+		const failedPods int32 = 3
+
 		// The Job is not yet marked processed, so a re-served event reaches the state write again.
-		failedJob := func(stage v1alpha1.Stage, failed int32) (*batchv1.Job, *corev1.Pod) {
-			job := packageJob(stage, false, trueCondition(batchv1.JobFailed, batchv1.JobReasonBackoffLimitExceeded))
-			job.Status.Failed = failed
+		failedApplyJob := func() (*batchv1.Job, *corev1.Pod) {
+			job := packageJob(v1alpha1.StageApply, false, trueCondition(batchv1.JobFailed, batchv1.JobReasonBackoffLimitExceeded))
+			job.Status.Failed = failedPods
 			return job, genuineFailedChildPod(job, "attempt-exit-1", time.Minute)
 		}
 
@@ -733,10 +734,10 @@ var _ = Describe("JobReconcile", func() {
 		}
 
 		It("marks the node erroring and corrects Restarts, keeping what the pod watch recorded", func() {
-			job, attempt := failedJob(v1alpha1.StageApply, 3)
+			job, attempt := failedApplyJob()
 			r := newReconciler(erroringNode(v1alpha1.StageApply, 2, v1alpha1.StatusInProgress), job, attempt)
 			want := getNodeState(r)[pkgRef.GetUniqueName()]
-			want.Restarts = 3
+			want.Restarts = failedPods
 
 			_, err := r.JobReconcile(ctx, job)
 			Expect(err).ToNot(HaveOccurred())
@@ -750,7 +751,7 @@ var _ = Describe("JobReconcile", func() {
 			// The genuine attempt the pod watch recorded has been garbage-collected, leaving only an
 			// admission rejection to judge. The entry stays erroring as the timeout marker, so the
 			// node has to be marked, and the count is every failed pod but that rejection.
-			job, _ := failedJob(v1alpha1.StageApply, 3)
+			job, _ := failedApplyJob()
 			r := newReconciler(erroringNode(v1alpha1.StageApply, 1, v1alpha1.StatusInProgress), job,
 				rejectedChildPod(job, "attempt-outofpods"))
 
@@ -758,14 +759,14 @@ var _ = Describe("JobReconcile", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(nodeStatus(getNode(r))).To(Equal(v1alpha1.StatusErroring))
-			Expect(getNodeState(r)[pkgRef.GetUniqueName()].Restarts).To(Equal(int32(2)))
+			Expect(getNodeState(r)[pkgRef.GetUniqueName()].Restarts).To(Equal(failedPods - 1))
 			Expect(getJob(r, job.Name).Annotations).To(HaveKeyWithValue(annotationStateRecorded, annotationValueTrue))
 		})
 
 		It("writes nothing on a re-served event", func() {
 			// The first event already corrected Restarts and marked the node.
-			job, attempt := failedJob(v1alpha1.StageApply, 3)
-			r := newReconciler(erroringNode(v1alpha1.StageApply, 3, v1alpha1.StatusErroring), job, attempt)
+			job, attempt := failedApplyJob()
+			r := newReconciler(erroringNode(v1alpha1.StageApply, failedPods, v1alpha1.StatusErroring), job, attempt)
 			before := getNode(r)
 
 			_, err := r.JobReconcile(ctx, job)
@@ -779,7 +780,7 @@ var _ = Describe("JobReconcile", func() {
 		It("leaves an entry erroring at another stage untouched", func() {
 			// The node has moved on to config and is failing there; an apply Job's terminal event
 			// must not overwrite the newer stage's count.
-			job, attempt := failedJob(v1alpha1.StageApply, 3)
+			job, attempt := failedApplyJob()
 			r := newReconciler(erroringNode(v1alpha1.StageConfig, 1, v1alpha1.StatusInProgress), job, attempt)
 			before := getNode(r)
 
@@ -1130,6 +1131,36 @@ var _ = Describe("JobReconcile", func() {
 		// state-only: no marker or TTL until the Job goes terminal
 		Expect(getJob(r, job.Name).Annotations).ToNot(HaveKey(annotationStateRecorded))
 	})
+
+	// A stale FailureTarget is never marked processed, so every Job event on the node re-runs it.
+	DescribeTable("the node status a stale FailureTarget leaves",
+		func(state v1alpha1.State, before, expected v1alpha1.Status) {
+			node := nodeWithState(state, v1alpha1.StageConfig)
+			sn, err := wrapper.NewSkyhookNodeOnly(node, skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			sn.SetStatus(before)
+			job := packageJob(v1alpha1.StageConfig, false)
+			job.Status.Conditions = []batchv1.JobCondition{{
+				Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-10 * time.Minute)),
+			}}
+			r := newReconciler(node, job)
+
+			_, err = r.JobReconcile(ctx, job)
+			Expect(err).ToNot(HaveOccurred())
+
+			var got corev1.Node
+			Expect(r.Get(ctx, types.NamespacedName{Name: nodeName}, &got)).To(Succeed())
+			gotNode, err := wrapper.NewSkyhookNodeOnly(&got, skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(gotNode.Status()).To(Equal(expected))
+			Expect(getNodeState(r)[pkgRef.GetUniqueName()].State).To(Equal(v1alpha1.StateErroring))
+		},
+		Entry("marks the node when it turns the entry erroring", v1alpha1.StateInProgress, v1alpha1.StatusInProgress, v1alpha1.StatusErroring),
+		Entry("marks a node still in_progress whose entry the pod watch recorded erroring", v1alpha1.StateErroring, v1alpha1.StatusInProgress, v1alpha1.StatusErroring),
+		Entry("keeps a paused status on a later event", v1alpha1.StateErroring, v1alpha1.StatusPaused, v1alpha1.StatusPaused),
+		Entry("keeps a manual waiting recovery on a later event", v1alpha1.StateErroring, v1alpha1.StatusWaiting, v1alpha1.StatusWaiting),
+	)
 
 	It("requeues a fresh (not-yet-stale) FailureTarget so the stale check re-fires", func() {
 		job := packageJob(v1alpha1.StageConfig, false)
@@ -1578,6 +1609,63 @@ var _ = Describe("JobReconcile", func() {
 
 		It("emits no request for an object that is not a Job", func() {
 			Expect(jobToNodeKey(ctx, &corev1.Pod{})).To(BeEmpty())
+		})
+	})
+
+	Describe("nodeToJobKeys", func() {
+
+		It("keys the node once per namespace that still has a Job to reconcile there", func() {
+			apply := packageJob(v1alpha1.StageApply, false)
+			config := packageJob(v1alpha1.StageConfig, false)
+			config.UID = "job-uid-2"
+			foreign := packageJob(v1alpha1.StageApply, false)
+			foreign.Namespace = "elsewhere"
+			r := newReconciler(apply, config, foreign)
+
+			Expect(r.nodeToJobKeys(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}})).To(ConsistOf(
+				reconcile.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: nodeName}},
+				reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "elsewhere", Name: nodeName}},
+			))
+		})
+
+		It("emits no request for a node whose Jobs are all recorded, on another node, or not ours", func() {
+			done := packageJob(v1alpha1.StageApply, false, trueCondition(batchv1.JobComplete, ""))
+			done.Annotations[annotationStateRecorded] = annotationValueTrue
+			collided := packageJob(v1alpha1.StageConfig, false)
+			collided.Spec.Template.Spec.NodeName = "worker-9"
+			foreign := packageJob(v1alpha1.StageApply, false)
+			foreign.Name, foreign.UID = "foreign", "job-uid-3"
+			delete(foreign.Labels, nameLabel)
+			r := newReconciler(done, collided, foreign)
+
+			Expect(r.nodeToJobKeys(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}})).To(BeEmpty())
+		})
+	})
+
+	Describe("nodeStateChanged predicate", func() {
+		withState := func(state v1alpha1.State) *corev1.Node {
+			node := nodeWithState(state, v1alpha1.StageApply)
+			node.Labels = map[string]string{"unrelated": "a"}
+			return node
+		}
+
+		It("admits an update that changes a node state annotation", func() {
+			Expect(nodeStateChanged().Update(event.UpdateEvent{
+				ObjectOld: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName}},
+				ObjectNew: withState(v1alpha1.StateInProgress),
+			})).To(BeTrue())
+			Expect(nodeStateChanged().Update(event.UpdateEvent{
+				ObjectOld: withState(v1alpha1.StateInProgress), ObjectNew: withState(v1alpha1.StateErroring),
+			})).To(BeTrue())
+		})
+
+		It("rejects an update that leaves node state alone, and every create and delete", func() {
+			old, updated := withState(v1alpha1.StateInProgress), withState(v1alpha1.StateInProgress)
+			updated.Labels["unrelated"] = "b"
+			updated.Annotations["unrelated"] = "b"
+			Expect(nodeStateChanged().Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated})).To(BeFalse())
+			Expect(nodeStateChanged().Create(event.CreateEvent{Object: old})).To(BeFalse())
+			Expect(nodeStateChanged().Delete(event.DeleteEvent{Object: old})).To(BeFalse())
 		})
 	})
 

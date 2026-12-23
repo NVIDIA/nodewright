@@ -49,6 +49,8 @@ type cliRegistry struct {
 	// entryName, when set, names the layer's one file instead of
 	// kubectl-nodewright.
 	entryName string
+	// An empty path models a legacy release with a custom artifactType.
+	binaryPath string
 }
 
 type ociPlatform struct {
@@ -57,11 +59,12 @@ type ociPlatform struct {
 }
 
 type ociIndexEntry struct {
-	MediaType    string      `json:"mediaType"`
-	Digest       string      `json:"digest"`
-	Size         int         `json:"size"`
-	Platform     ociPlatform `json:"platform"`
-	ArtifactType string      `json:"artifactType"`
+	MediaType    string            `json:"mediaType"`
+	Digest       string            `json:"digest"`
+	Size         int               `json:"size"`
+	Platform     ociPlatform       `json:"platform"`
+	Annotations  map[string]string `json:"annotations,omitempty"`
+	ArtifactType string            `json:"artifactType,omitempty"`
 }
 
 type ociLayer struct {
@@ -72,11 +75,12 @@ type ociLayer struct {
 }
 
 type ociManifest struct {
-	SchemaVersion int        `json:"schemaVersion"`
-	MediaType     string     `json:"mediaType"`
-	ArtifactType  string     `json:"artifactType"`
-	Config        ociLayer   `json:"config"`
-	Layers        []ociLayer `json:"layers"`
+	SchemaVersion int               `json:"schemaVersion"`
+	MediaType     string            `json:"mediaType"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
+	ArtifactType  string            `json:"artifactType,omitempty"`
+	Config        ociLayer          `json:"config"`
+	Layers        []ociLayer        `json:"layers"`
 }
 
 // gzipTar packs one executable file into a gzip tar, the way cli-release.yaml
@@ -117,6 +121,18 @@ func (r cliRegistry) serve(t *testing.T) string {
 	for platform, binary := range r.binaries {
 		goos, arch, _ := strings.Cut(platform, "/")
 		name := "kubectl-nodewright"
+		artifactType := "application/vnd.nvidia.nodewright.cli.v1"
+		var annotations, descriptor map[string]string
+		if r.binaryPath != "" {
+			name = "nodewright"
+			artifactType = ""
+			path := r.binaryPath
+			if goos == "windows" {
+				path += ".exe"
+			}
+			annotations = map[string]string{"com.nvidia.artifact.type": "application/vnd.nvidia.binary.v1", "com.nvidia.binary.path": path}
+			descriptor = map[string]string{"com.nvidia.binary.path": path}
+		}
 		if goos == "windows" {
 			name += ".exe"
 		}
@@ -129,7 +145,8 @@ func (r cliRegistry) serve(t *testing.T) string {
 		manifest, err := json.Marshal(ociManifest{
 			SchemaVersion: 2,
 			MediaType:     "application/vnd.oci.image.manifest.v1+json",
-			ArtifactType:  "application/vnd.nvidia.nodewright.cli.v1",
+			ArtifactType:  artifactType,
+			Annotations:   annotations,
 			Config: ociLayer{
 				MediaType: "application/vnd.oci.image.config.v1+json",
 				Digest:    sha256Digest(config),
@@ -159,7 +176,8 @@ func (r cliRegistry) serve(t *testing.T) string {
 			Digest:       manifestDigest,
 			Size:         len(manifest),
 			Platform:     ociPlatform{Architecture: arch, OS: goos},
-			ArtifactType: "application/vnd.nvidia.nodewright.cli.v1",
+			ArtifactType: artifactType,
+			Annotations:  descriptor,
 		})
 	}
 	index, err := json.Marshal(struct {
@@ -274,7 +292,7 @@ func TestInstallScriptInstallsThePlatformsBinary(t *testing.T) {
 		wantOutput   string
 	}{
 		{
-			name:         "latest on linux/amd64",
+			name:         "legacy release on linux/amd64",
 			registry:     cliRegistry{binaries: binaries, tags: []string{"latest"}},
 			unameS:       "Linux",
 			unameM:       "x86_64",
@@ -283,7 +301,7 @@ func TestInstallScriptInstallsThePlatformsBinary(t *testing.T) {
 		},
 		{
 			name:         "a pinned version on darwin/arm64",
-			registry:     cliRegistry{binaries: binaries, tags: []string{"v0.6.0"}},
+			registry:     cliRegistry{binaries: binaries, tags: []string{"v0.6.0"}, binaryPath: "nodewright"},
 			unameS:       "Darwin",
 			unameM:       "arm64",
 			args:         []string{"--version", "v0.6.0"},
@@ -298,7 +316,7 @@ func TestInstallScriptInstallsThePlatformsBinary(t *testing.T) {
 		},
 		{
 			name:         "the signature is verified when cosign is present",
-			registry:     cliRegistry{binaries: binaries, tags: []string{"latest"}},
+			registry:     cliRegistry{binaries: binaries, tags: []string{"latest"}, binaryPath: "nodewright"},
 			unameS:       "Linux",
 			unameM:       "x86_64",
 			cosign:       recordingCosignRequiringNewBundleFormat,
@@ -387,6 +405,16 @@ func TestInstallScriptRefusesWhatItCannotVerify(t *testing.T) {
 				"linux/amd64": `{"layers":[{"digest":"sha256:` + strings.Repeat("e", 64) + `"}]}`,
 			}},
 			wantOutput: "has digest",
+		},
+		{
+			name:       "unsafe annotated executable path",
+			registry:   cliRegistry{binaries: binaries, tags: []string{"latest"}, binaryPath: "../nodewright"},
+			wantOutput: "invalid CLI binary annotations",
+		},
+		{
+			name:       "a new archive missing the declared file",
+			registry:   cliRegistry{binaries: binaries, tags: []string{"latest"}, binaryPath: "nodewright", entryName: "kubectl-nodewright"},
+			wantOutput: "holds no nodewright",
 		},
 		{
 			name:       "a layer that does not hold the binary",

@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -542,7 +543,7 @@ var _ = Describe("skyhook controller tests", func() {
 
 				for _, skyhook := range clusterState.skyhooks {
 					picker := NewNodePicker(logger, opts.GetRuntimeRequiredTolerations())
-					pick := picker.SelectNodes(skyhook)
+					pick := picker.SelectNodes(skyhook, nil, nil)
 					Expect(pick).To(HaveLen(expected))
 				}
 			}
@@ -602,7 +603,7 @@ var _ = Describe("skyhook controller tests", func() {
 
 				for _, skyhook := range clusterState.skyhooks {
 					picker := NewNodePicker(logger, opts.GetRuntimeRequiredTolerations())
-					pick := picker.SelectNodes(skyhook)
+					pick := picker.SelectNodes(skyhook, nil, nil)
 					Expect(pick).To(HaveLen(expected))
 				}
 			}
@@ -927,6 +928,43 @@ var _ = Describe("skyhook controller tests", func() {
 		Expect(interrupt.Services).To(BeEquivalentTo([]string{"dogs", "ducks", "foo", "kittens", "log"}))
 	})
 
+	It("should merge interrupts without changing the packages' own interrupts", func() {
+		// Every node's packages point at the same spec interrupts, and one pass merges for each
+		// node in turn, so a merge on one node must not leak into the next node's interrupt.
+		pkgA := &v1alpha1.Package{
+			PackageRef: v1alpha1.PackageRef{Name: "pkg-a", Version: "1.0.0"},
+			Interrupt:  &v1alpha1.Interrupt{Type: v1alpha1.SERVICE, Services: []string{"svc-a"}},
+		}
+		pkgB := &v1alpha1.Package{
+			PackageRef: v1alpha1.PackageRef{Name: "pkg-b", Version: "1.0.0"},
+			Interrupt:  &v1alpha1.Interrupt{Type: v1alpha1.SERVICE, Services: []string{"svc-b"}},
+		}
+		configUpdates := map[string][]string{}
+
+		interrupt, pack := fudgeInterruptWithPriority([]*v1alpha1.Package{pkgA, pkgB}, configUpdates, map[string][]*v1alpha1.Interrupt{}, nil)
+		Expect(pack).To(Equal("pkg-a"))
+		Expect(interrupt.Services).To(Equal([]string{"svc-a", "svc-b"}))
+		Expect(pkgA.Interrupt.Services).To(Equal([]string{"svc-a"}))
+		Expect(pkgB.Interrupt.Services).To(Equal([]string{"svc-b"}))
+
+		interrupt, pack = fudgeInterruptWithPriority([]*v1alpha1.Package{pkgA}, configUpdates, map[string][]*v1alpha1.Interrupt{}, nil)
+		Expect(pack).To(Equal("pkg-a"))
+		Expect(interrupt.Services).To(Equal([]string{"svc-a"}))
+
+		// A higher-priority interrupt replaces a lower one, and later interrupts of the same
+		// type merge into that replacement, so it must be a copy as well.
+		pkgNoop := &v1alpha1.Package{
+			PackageRef: v1alpha1.PackageRef{Name: "pkg-0", Version: "1.0.0"},
+			Interrupt:  &v1alpha1.Interrupt{Type: v1alpha1.NOOP},
+		}
+		interrupt, pack = fudgeInterruptWithPriority([]*v1alpha1.Package{pkgNoop, pkgA, pkgB}, configUpdates, map[string][]*v1alpha1.Interrupt{}, nil)
+		Expect(pack).To(Equal("pkg-a"))
+		Expect(interrupt.Services).To(Equal([]string{"svc-a", "svc-b"}))
+		Expect(pkgA.Interrupt.Services).To(Equal([]string{"svc-a"}))
+		Expect(pkgB.Interrupt.Services).To(Equal([]string{"svc-b"}))
+		Expect(pkgNoop.Interrupt.Services).To(BeEmpty())
+	})
+
 	It("Should filter envs correctly", func() {
 		envs := []corev1.EnvVar{
 			{
@@ -988,7 +1026,6 @@ var _ = Describe("skyhook controller tests", func() {
 			ReapplyOnReboot:      true,
 			RuntimeRequiredTaint: "skyhook.nvidia.com=runtime-required:NoSchedule",
 			AgentImage:           "foo:bar",
-			PauseImage:           "foo:bar",
 			AgentLogRoot:         "/log",
 			JobOperatorOptions: JobOperatorOptions{
 				JobTTLSucceeded: time.Hour,
@@ -2446,7 +2483,6 @@ var _ = Describe("skyhook controller tests", func() {
 			ReapplyOnReboot:      true,
 			RuntimeRequiredTaint: "skyhook.nvidia.com=runtime-required:NoSchedule",
 			AgentImage:           "foo:bar",
-			PauseImage:           "foo:bar",
 			JobOperatorOptions: JobOperatorOptions{
 				JobTTLSucceeded: time.Hour,
 				JobTTLFailed:    24 * time.Hour,
@@ -2490,12 +2526,6 @@ var _ = Describe("skyhook controller tests", func() {
 		opts.AgentImage = "foo"
 		Expect(opts.Validate()).ToNot(BeNil())
 
-		opts.PauseImage = ""
-		Expect(opts.Validate()).ToNot(BeNil())
-
-		opts.PauseImage = "bar"
-		Expect(opts.Validate()).ToNot(BeNil())
-
 		// reset to a fully valid set, then exercise the Job-related floors in isolation
 		opts = SkyhookOperatorOptions{
 			Namespace:            "skyhook",
@@ -2503,7 +2533,6 @@ var _ = Describe("skyhook controller tests", func() {
 			CopyDirRoot:          "/tmp",
 			RuntimeRequiredTaint: "skyhook.nvidia.com=runtime-required:NoSchedule",
 			AgentImage:           "foo:bar",
-			PauseImage:           "foo:bar",
 			JobOperatorOptions: JobOperatorOptions{
 				JobTTLSucceeded: time.Hour,
 				JobTTLFailed:    24 * time.Hour,
@@ -3255,8 +3284,11 @@ var _ = Describe("skyhook controller tests", func() {
 
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"a": "b"}}}
 
-		// use initialized reconciler
-		r := operator
+		// The suite's reconciler runs with the default, node metadata off.
+		onOpts := opts
+		onOpts.NodeMetadataConfigMaps = true
+		r, err := NewSkyhookReconciler(k8sClient.Scheme(), k8sClient, k8sClient, events.NewFakeRecorder(10), onOpts)
+		Expect(err).NotTo(HaveOccurred())
 
 		// upsert configmap
 		Expect(r.UpsertNodeLabelsAnnotationsPackages(ctx, sw, node)).To(Succeed())
@@ -3982,6 +4014,281 @@ func TestGenerateValidPodNames(t *testing.T) {
 	g.Expect(len(name)).To(Equal(25)) // "test-name-node-1-" + 8 char hash
 }
 
+// A version bump admits nodes through the interruption budget like the first rollout: only the
+// nodes of the batch in flight go InProgress, and the rest wait for a new batch.
+func TestHandleVersionChangeKeepsTheBudget(t *testing.T) {
+	g := NewWithT(t)
+
+	skyhook := &v1alpha1.NodeWright{
+		ObjectMeta: metav1.ObjectMeta{Name: "rt-upgrade"},
+		Spec: v1alpha1.NodeWrightSpec{
+			InterruptionBudget: v1alpha1.InterruptionBudget{Count: ptr(1)},
+			Packages: v1alpha1.Packages{
+				"alpha": v1alpha1.Package{
+					PackageRef: v1alpha1.PackageRef{Name: "alpha", Version: "1.2.6"},
+					Image:      "agentless",
+				},
+			},
+		},
+	}
+	compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{
+		Name:   v1alpha1.DefaultCompartmentName,
+		Budget: v1alpha1.DeploymentBudget{Count: ptr(1)},
+	}, nil)
+	nodes := []wrapper.SkyhookNode{}
+	for _, name := range []string{"worker", "worker2"} {
+		node, err := wrapper.NewSkyhookNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}, skyhook)
+		g.Expect(err).NotTo(HaveOccurred())
+		// The first rollout, of alpha 1.2.5, finished on both nodes.
+		g.Expect(node.Upsert(v1alpha1.PackageRef{Name: "alpha", Version: "1.2.5"}, "agentless",
+			v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+		node.SetStatus(v1alpha1.StatusComplete)
+		compartment.AddNode(node)
+		nodes = append(nodes, node)
+	}
+	skyhookNodes := &skyhookNodes{
+		skyhook:      wrapper.NewSkyhookWrapper(skyhook),
+		nodes:        nodes,
+		compartments: make(map[string]*wrapper.Compartment),
+	}
+	skyhookNodes.AddCompartment(v1alpha1.DefaultCompartmentName, compartment)
+
+	_, err := HandleVersionChange(skyhookNodes)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	for _, node := range nodes {
+		status, found := node.PackageStatus("alpha|1.2.6")
+		g.Expect(found).To(BeTrue(), node.GetNode().Name)
+		g.Expect(status.Stage).To(Equal(v1alpha1.StageUpgrade))
+		g.Expect(node.Status()).To(Equal(v1alpha1.StatusWaiting), node.GetNode().Name)
+	}
+	g.Expect(compartment.GetNodesForNextBatch(nil)).To(HaveLen(1))
+
+	// A node already picked for the batch in flight stays Waiting and keeps its place in the
+	// batch through NodePriority.
+	skyhookNodes.skyhook.Status.NodePriority = map[string]metav1.Time{"worker": metav1.Now()}
+	g.Expect(nodes[0].Upsert(v1alpha1.PackageRef{Name: "alpha", Version: "1.2.7"}, "agentless",
+		v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+	skyhook.Spec.Packages["alpha"] = v1alpha1.Package{
+		PackageRef: v1alpha1.PackageRef{Name: "alpha", Version: "1.2.8"},
+		Image:      "agentless",
+	}
+	_, err = HandleVersionChange(skyhookNodes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(nodes[0].Status()).To(Equal(v1alpha1.StatusWaiting))
+	g.Expect(nodes[1].Status()).To(Equal(v1alpha1.StatusWaiting))
+	batch := compartment.GetNodesForNextBatch(nil)
+	g.Expect(batch).To(HaveLen(1))
+	g.Expect(batch[0].GetNode().Name).To(Equal("worker"))
+}
+
+func TestHandleVersionChangeKeepsADisplacedStickyNodeWithinTheBudget(t *testing.T) {
+	g := NewWithT(t)
+
+	skyhook := &v1alpha1.NodeWright{
+		ObjectMeta: metav1.ObjectMeta{Name: "rt-upgrade"},
+		Spec: v1alpha1.NodeWrightSpec{
+			InterruptionBudget: v1alpha1.InterruptionBudget{Count: ptr(1)},
+			Packages: v1alpha1.Packages{
+				"alpha": v1alpha1.Package{
+					PackageRef: v1alpha1.PackageRef{Name: "alpha", Version: "1.2.5"},
+					Image:      "agentless",
+				},
+				"beta": v1alpha1.Package{
+					PackageRef: v1alpha1.PackageRef{Name: "beta", Version: "1.0.0"},
+					Image:      "agentless",
+				},
+			},
+		},
+	}
+	compartment := wrapper.NewCompartmentWrapper(&v1alpha1.Compartment{
+		Name:   v1alpha1.DefaultCompartmentName,
+		Budget: v1alpha1.DeploymentBudget{Count: ptr(1)},
+	}, nil)
+	newNode := func(name string, status v1alpha1.Status) wrapper.SkyhookNode {
+		node, err := wrapper.NewSkyhookNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}, skyhook)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(node.Upsert(v1alpha1.PackageRef{Name: "alpha", Version: "1.2.5"}, "agentless",
+			v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+		node.SetStatus(status)
+		compartment.AddNode(node)
+		return node
+	}
+	// y holds the batch's only slot; x was picked for the batch and then displaced, so it is
+	// still in NodePriority but Waiting.
+	running := newNode("y", v1alpha1.StatusInProgress)
+	g.Expect(running.Upsert(v1alpha1.PackageRef{Name: "beta", Version: "1.0.0"}, "agentless",
+		v1alpha1.StateInProgress, v1alpha1.StageApply, 0, "")).To(Succeed())
+	displaced := newNode("x", v1alpha1.StatusWaiting)
+	skyhookNodes := &skyhookNodes{
+		skyhook:      wrapper.NewSkyhookWrapper(skyhook),
+		nodes:        []wrapper.SkyhookNode{running, displaced},
+		compartments: make(map[string]*wrapper.Compartment),
+	}
+	skyhookNodes.AddCompartment(v1alpha1.DefaultCompartmentName, compartment)
+	skyhookNodes.skyhook.Status.NodePriority = map[string]metav1.Time{"x": metav1.Now(), "y": metav1.Now()}
+	g.Expect(compartment.GetNodesForNextBatch(nil)).To(HaveLen(1))
+
+	skyhook.Spec.Packages["alpha"] = v1alpha1.Package{
+		PackageRef: v1alpha1.PackageRef{Name: "alpha", Version: "1.2.6"},
+		Image:      "agentless",
+	}
+	_, err := HandleVersionChange(skyhookNodes)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(running.Status()).To(Equal(v1alpha1.StatusInProgress))
+	g.Expect(displaced.Status()).To(Equal(v1alpha1.StatusWaiting))
+	g.Expect(compartment.GetNodesForNextBatch(nil)).To(HaveLen(1))
+}
+
+func TestHandleVersionChangeResetSurvivesSaveFailures(t *testing.T) {
+	for _, failure := range []string{"nodewright-status", "node-patch", "node-status"} {
+		t.Run(failure, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := t.Context()
+			nw := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: "upgrade-save-failure"},
+				Spec: v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{
+					"alpha": {PackageRef: v1alpha1.PackageRef{Name: "alpha", Version: "1.2.6"}, Image: "agentless"},
+				}},
+				Status: v1alpha1.NodeWrightStatus{CompartmentStatuses: map[string]v1alpha1.CompartmentStatus{
+					v1alpha1.DefaultCompartmentName: {BatchState: &v1alpha1.BatchProcessingState{
+						CurrentBatch: 5, ConsecutiveFailures: 2, ShouldStop: true,
+					}},
+				}},
+			}
+			node, err := wrapper.NewSkyhookNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker"}}, nw)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(node.Upsert(v1alpha1.PackageRef{Name: "alpha", Version: "1.2.5"}, "agentless",
+				v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+			node.SetStatus(v1alpha1.StatusComplete)
+			scheme := runtime.NewScheme()
+			g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+			g.Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+			injected := errors.New("injected save failure")
+			fail := true
+			c := newFakeClientBuilder().WithScheme(scheme).WithObjects(nw.DeepCopy(), node.GetNode().DeepCopy()).
+				WithStatusSubresource(&v1alpha1.NodeWright{}, &corev1.Node{}).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, options ...client.PatchOption) error {
+						if fail && failure == "node-patch" {
+							return injected
+						}
+						return c.Patch(ctx, obj, patch, options...)
+					},
+					SubResourcePatch: func(ctx context.Context, c client.Client, subresource string, obj client.Object, patch client.Patch, options ...client.SubResourcePatchOption) error {
+						_, isNodeWright := obj.(*v1alpha1.NodeWright)
+						if fail && ((failure == "nodewright-status" && isNodeWright) || (failure == "node-status" && !isNodeWright)) {
+							return injected
+						}
+						return c.SubResource(subresource).Patch(ctx, obj, patch, options...)
+					},
+				}).Build()
+			r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), mergeTestOpts())
+			g.Expect(err).NotTo(HaveOccurred())
+			policy := &v1alpha1.DeploymentPolicy{Spec: v1alpha1.DeploymentPolicySpec{ResetBatchStateOnCompletion: ptr(true)}}
+			load := func() (*clusterState, *skyhookNodes) {
+				storedNW := &v1alpha1.NodeWright{}
+				storedNode := &corev1.Node{}
+				g.Expect(c.Get(ctx, client.ObjectKey{Name: nw.Name}, storedNW)).To(Succeed())
+				g.Expect(c.Get(ctx, client.ObjectKey{Name: "worker"}, storedNode)).To(Succeed())
+				wrapped, err := wrapper.NewSkyhookNode(storedNode, storedNW)
+				g.Expect(err).NotTo(HaveOccurred())
+				cs := &clusterState{tracker: ObjectTracker{objects: make(map[string]client.Object)}}
+				cs.tracker.Track(storedNW.DeepCopy())
+				cs.tracker.Track(storedNode.DeepCopy())
+				return cs, &skyhookNodes{skyhook: wrapper.NewSkyhookWrapper(storedNW), nodes: []wrapper.SkyhookNode{wrapped}, deploymentPolicy: policy}
+			}
+			cs, pass := load()
+			_, err = HandleVersionChange(pass)
+			g.Expect(err).NotTo(HaveOccurred())
+			_, errs := r.SaveNodesAndSkyhook(ctx, cs, pass)
+			g.Expect(errs).NotTo(BeEmpty())
+			// Reconstruct the next pass from the API, discarding every in-memory change.
+			cs, pass = load()
+			if failure == "nodewright-status" {
+				_, found := pass.nodes[0].PackageStatus("alpha|1.2.6")
+				g.Expect(found).To(BeFalse(), "a failed reset must not persist upgrade markers")
+			} else {
+				g.Expect(pass.skyhook.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState.ShouldStop).To(BeFalse())
+			}
+			fail = false
+			_, err = HandleVersionChange(pass)
+			g.Expect(err).NotTo(HaveOccurred())
+			_, errs = r.SaveNodesAndSkyhook(ctx, cs, pass)
+			g.Expect(errs).To(BeEmpty())
+			_, pass = load()
+			g.Expect(pass.skyhook.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState.ShouldStop).To(BeFalse())
+			_, found := pass.nodes[0].PackageStatus("alpha|1.2.6")
+			g.Expect(found).To(BeTrue())
+		})
+	}
+}
+
+// A node keeps its old package entry until its upgrade Job completes, so HandleVersionChange
+// sees the bump again on every pass. Only the pass that records the upgrade may reset the batch
+// state; resetting on later passes would restart a linear policy's batch sizes and the failure
+// count every reconcile.
+func TestHandleVersionChangeResetsBatchStateOnce(t *testing.T) {
+	g := NewWithT(t)
+
+	skyhook := &v1alpha1.NodeWright{
+		ObjectMeta: metav1.ObjectMeta{Name: "rt-upgrade"},
+		Spec: v1alpha1.NodeWrightSpec{
+			Packages: v1alpha1.Packages{
+				"alpha": v1alpha1.Package{
+					PackageRef: v1alpha1.PackageRef{Name: "alpha", Version: "1.2.6"},
+					Image:      "agentless",
+				},
+			},
+		},
+		Status: v1alpha1.NodeWrightStatus{
+			CompartmentStatuses: map[string]v1alpha1.CompartmentStatus{
+				v1alpha1.DefaultCompartmentName: {
+					BatchState: &v1alpha1.BatchProcessingState{CurrentBatch: 5, CompletedNodes: 10},
+				},
+			},
+		},
+	}
+	nodes := []wrapper.SkyhookNode{}
+	for _, name := range []string{"worker", "worker2"} {
+		node, err := wrapper.NewSkyhookNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}, skyhook)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(node.Upsert(v1alpha1.PackageRef{Name: "alpha", Version: "1.2.5"}, "agentless",
+			v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+		node.SetStatus(v1alpha1.StatusComplete)
+		nodes = append(nodes, node)
+	}
+	skyhookNodes := &skyhookNodes{
+		skyhook: wrapper.NewSkyhookWrapper(skyhook),
+		nodes:   nodes,
+		deploymentPolicy: &v1alpha1.DeploymentPolicy{
+			Spec: v1alpha1.DeploymentPolicySpec{ResetBatchStateOnCompletion: ptr(true)},
+		},
+	}
+	batchState := func() *v1alpha1.BatchProcessingState {
+		return skyhookNodes.skyhook.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName].BatchState
+	}
+
+	// The pass that records the bump resets the batch state.
+	_, err := HandleVersionChange(skyhookNodes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(batchState().CurrentBatch).To(Equal(1))
+	g.Expect(batchState().CompletedNodes).To(Equal(0))
+
+	// The rollout moves on: two batches done, one failure.
+	skyhookNodes.skyhook.Status.CompartmentStatuses[v1alpha1.DefaultCompartmentName] = v1alpha1.CompartmentStatus{
+		BatchState: &v1alpha1.BatchProcessingState{CurrentBatch: 3, CompletedNodes: 1, ConsecutiveFailures: 1},
+	}
+
+	// Both nodes still hold their 1.2.5 entries, but nothing new is recorded, so nothing resets.
+	_, err = HandleVersionChange(skyhookNodes)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(batchState().CurrentBatch).To(Equal(3))
+	g.Expect(batchState().CompletedNodes).To(Equal(1))
+	g.Expect(batchState().ConsecutiveFailures).To(Equal(1))
+}
+
 func TestHandleVersionChangeAutoReset(t *testing.T) {
 	g := NewWithT(t)
 
@@ -4035,9 +4342,10 @@ func TestHandleVersionChangeAutoReset(t *testing.T) {
 				State:   v1alpha1.StateComplete,
 			},
 		}, nil)
-		node.EXPECT().Upsert(v1alpha1.PackageRef{Name: "test-package", Version: "v2.0.0"}, "test-image", v1alpha1.StateInProgress, v1alpha1.StageUpgrade, int32(0), "").Return(nil).Maybe()
-		node.EXPECT().PackageStatus("test-package|v2.0.0").Return(&v1alpha1.PackageStatus{Stage: v1alpha1.StageUpgrade}, true).Once()
-		node.EXPECT().SetStatus(v1alpha1.StatusInProgress).Maybe()
+		node.EXPECT().Upsert(v1alpha1.PackageRef{Name: "test-package", Version: "v2.0.0"}, "test-image", v1alpha1.StateInProgress, v1alpha1.StageUpgrade, int32(0), "").Return(nil).Once()
+		node.EXPECT().PackageStatus("test-package|v2.0.0").Return(nil, false).Once()
+		node.EXPECT().Status().Return(v1alpha1.StatusComplete).Maybe()
+		node.EXPECT().SetStatus(v1alpha1.StatusWaiting).Maybe()
 
 		skyhookNodes := &skyhookNodes{
 			skyhook:          wrapper.NewSkyhookWrapper(skyhook),
@@ -5804,10 +6112,13 @@ func TestHandleVersionChange_DowngradeIsNoOp(t *testing.T) {
 			v1alpha1.PackageRef{Name: "my-pkg", Version: "2.0.0"}, "my-image",
 			v1alpha1.StateInProgress, v1alpha1.StageUpgrade, int32(0), "",
 		).Return(nil)
-		node.EXPECT().SetStatus(v1alpha1.StatusInProgress)
+		// Not InProgress, so the node waits for a batch instead of going InProgress.
+		sw := wrapper.NewSkyhookWrapper(skyhook)
+		node.EXPECT().Status().Return(v1alpha1.StatusComplete)
+		node.EXPECT().SetStatus(v1alpha1.StatusWaiting)
 
 		sn := &skyhookNodes{
-			skyhook: wrapper.NewSkyhookWrapper(skyhook),
+			skyhook: sw,
 			nodes:   []wrapper.SkyhookNode{node},
 		}
 
@@ -6277,7 +6588,6 @@ var _ = Describe("Reconcile continues past a reboot-tracking write failure", fun
 			AgentLogRoot:         "/var/log/skyhook",
 			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
 			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3",
-			PauseImage:           "registry.k8s.io/pause:3.10",
 			MaxInterval:          10 * time.Minute,
 			ReapplyOnReboot:      true,
 			JobOperatorOptions:   JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3},
@@ -6330,6 +6640,19 @@ var _ = Describe("Reconcile continues past a reboot-tracking write failure", fun
 		Expect(base.Get(ctx, types.NamespacedName{Name: name}, nw)).To(Succeed())
 		Expect(nw.Status.NodeBootIds["rebooted"]).To(Equal("boot-before"), "the boot id stays behind so the reboot is re-detected")
 		Expect(nw.Status.NodeState).To(HaveKey("rebooted"), "the status mirror is not reset either")
+	})
+
+	It("publishes no node status labels on a node whose reset stays denied", func() {
+		base, _, errs := reconcileWith(denyResetAlways, false)
+		Expect(errs).To(BeEmpty())
+
+		live := &corev1.Node{}
+		Expect(base.Get(ctx, types.NamespacedName{Name: "rebooted"}, live)).To(Succeed())
+		Expect(live.Labels).ToNot(HaveKey(v1alpha1.NodeStatusLabel), "its complete state predates the reboot")
+		Expect(live.Labels).ToNot(HaveKey(v1alpha1.BootstrappedLabel))
+		steady := &corev1.Node{}
+		Expect(base.Get(ctx, types.NamespacedName{Name: "steady"}, steady)).To(Succeed())
+		Expect(steady.Labels).To(HaveKey(v1alpha1.NodeStatusLabel), "the other node is labelled as usual")
 	})
 
 	It("keeps the failed boot-id write out of the save path while it stays denied", func() {
@@ -6498,7 +6821,6 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 			AgentLogRoot:         "/var/log/skyhook",
 			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
 			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3",
-			PauseImage:           "registry.k8s.io/pause:3.10",
 			MaxInterval:          10 * time.Minute,
 			ReapplyOnReboot:      reapplyOnReboot,
 			JobOperatorOptions:   JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3},
@@ -6527,10 +6849,10 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 		}
 	}
 
-	// nodeAt returns a node whose tuning package, for the named NodeWright, is complete at stage.
-	nodeAt := func(nodeName, nodeWright string, stage v1alpha1.Stage, status v1alpha1.Status) *corev1.Node {
+	// nodeAt returns a node whose tuning package, for the auto-tainting NodeWright, is complete at stage.
+	nodeAt := func(nodeName string, stage v1alpha1.Stage, status v1alpha1.Status) *corev1.Node {
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Annotations: versionStamps()}}
-		sn, err := wrapper.NewSkyhookNodeOnly(node, nodeWright)
+		sn, err := wrapper.NewSkyhookNodeOnly(node, name)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(sn.Upsert(v1alpha1.PackageRef{Name: "tuning", Version: "1.0.0"}, "ghcr.io/org/tuning", v1alpha1.StateComplete, stage, 0, "")).To(Succeed())
 		sn.SetStatus(status)
@@ -6579,9 +6901,9 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 	It("processes the other nodes when a rebooted node cannot be re-tainted, and retries it soon", func() {
 		// Both nodes are mid-rollout in the same batch, with apply done and config next. Neither is
 		// new, so only the reboot re-taint writes a taint.
-		pretainted := nodeAt("pretainted", name, v1alpha1.StageApply, v1alpha1.StatusInProgress)
+		pretainted := nodeAt("pretainted", v1alpha1.StageApply, v1alpha1.StatusInProgress)
 		pretainted.Spec.Taints = []corev1.Taint{runtimeRequired}
-		denied := nodeAt("denied", name, v1alpha1.StageApply, v1alpha1.StatusInProgress)
+		denied := nodeAt("denied", v1alpha1.StageApply, v1alpha1.StatusInProgress)
 		denied.Status.NodeInfo.BootID = "boot-after"
 
 		_, base, results, reconcileErrs := reconcileWith(true, pretainted, denied)
@@ -6604,7 +6926,7 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 	})
 
 	It("retries a pending reboot's taint at the pending interval when the pass is otherwise idle", func() {
-		denied := nodeAt("denied", name, v1alpha1.StageConfig, v1alpha1.StatusComplete)
+		denied := nodeAt("denied", v1alpha1.StageConfig, v1alpha1.StatusComplete)
 		denied.Status.NodeInfo.BootID = "boot-after"
 		sn, err := wrapper.NewSkyhookNodeOnly(denied, plainName)
 		Expect(err).ToNot(HaveOccurred())
@@ -6622,7 +6944,7 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 		// behind it has its package to apply there, as a reboot reset leaves it. With the
 		// auto-tainting one complete, the plain one is free to start, and only the exclusion keeps it
 		// off the untainted node.
-		denied := nodeAt("denied", name, v1alpha1.StageConfig, v1alpha1.StatusComplete)
+		denied := nodeAt("denied", v1alpha1.StageConfig, v1alpha1.StatusComplete)
 		denied.Status.NodeInfo.BootID = "boot-after"
 
 		_, base, _, reconcileErrs := reconcileWith(true, denied)
@@ -6639,7 +6961,7 @@ var _ = Describe("Reconcile with a node that cannot be auto-tainted", func() {
 		// the auto-tainting one stays complete while its taint is denied, so only the hold keeps the
 		// plain one from starting on the untainted node.
 		plainRebooted = true
-		denied := nodeAt("denied", name, v1alpha1.StageConfig, v1alpha1.StatusComplete)
+		denied := nodeAt("denied", v1alpha1.StageConfig, v1alpha1.StatusComplete)
 		denied.Status.NodeInfo.BootID = "boot-after"
 		sn, err := wrapper.NewSkyhookNodeOnly(denied, plainName)
 		Expect(err).ToNot(HaveOccurred())
@@ -7325,6 +7647,74 @@ var _ = Describe("HandleRuntimeRequired legacy taint removal", func() {
 		Expect(fresh.Spec.Taints).ToNot(ContainElement(newTaint))
 		Expect(fresh.Spec.Taints).To(ContainElement(concurrentTaint))
 	})
+
+	Context("with a deleting NodeWright that has released the finalizer", func() {
+		runtimeRequiredNodeWright := func(name string, selector map[string]string) v1alpha1.NodeWright {
+			pkgRef := v1alpha1.PackageRef{Name: "pkg1", Version: "1.0.0"}
+			return v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: v1alpha1.NodeWrightSpec{
+					NodeSelector:    metav1.LabelSelector{MatchLabels: selector},
+					RuntimeRequired: true,
+					Packages:        v1alpha1.Packages{pkgRef.Name: {PackageRef: pkgRef, Image: "ghcr.io/org/pkg1"}},
+				},
+			}
+		}
+		// Another controller's finalizer keeps it listed after it released SkyhookFinalizer.
+		released := func(nw v1alpha1.NodeWright) v1alpha1.NodeWright {
+			nw.DeletionTimestamp = ptr(metav1.Now())
+			nw.Finalizers = []string{"example.com/foreign"}
+			return nw
+		}
+
+		// untaint creates the node with the configured and an unrelated taint, runs the completion
+		// path over nodeWrights with pkg1 complete on it for the names in complete, and returns the
+		// node's taints afterwards.
+		untaint := func(nodeName string, nodeWrights []v1alpha1.NodeWright, complete ...string) []corev1.Taint {
+			GinkgoHelper()
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: map[string]string{"runtime-required-removal-test": nodeName}},
+				Spec:       corev1.NodeSpec{Taints: []corev1.Taint{newTaint, unrelatedTaint}},
+			}
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, node) })
+
+			state, err := BuildState(&v1alpha1.NodeWrightList{Items: nodeWrights}, &corev1.NodeList{Items: []corev1.Node{*node.DeepCopy()}}, &v1alpha1.DeploymentPolicyList{})
+			Expect(err).ToNot(HaveOccurred())
+			for _, skyhook := range state.skyhooks {
+				if !slices.Contains(complete, skyhook.GetSkyhook().Name) {
+					continue
+				}
+				_, nodeWrapper := skyhook.GetNode(nodeName)
+				Expect(nodeWrapper).ToNot(BeNil())
+				pkg := skyhook.GetSkyhook().Spec.Packages["pkg1"]
+				Expect(nodeWrapper.Upsert(pkg.PackageRef, pkg.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, int32(0), "")).To(Succeed())
+			}
+
+			r := newReconciler("nodewright.nvidia.com=runtime-required:NoSchedule")
+			Expect(r.HandleRuntimeRequired(ctx, state, &corev1.NodeList{Items: []corev1.Node{*node.DeepCopy()}}, nil)).To(Succeed())
+			live := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, live)).To(Succeed())
+			return live.Spec.Taints
+		}
+
+		It("does not let it hold the taint once the live NodeWright completes on the node", func() {
+			const nodeName = "released-gate-node"
+			selector := map[string]string{"runtime-required-removal-test": nodeName}
+			expectRuntimeRequiredGone(untaint(nodeName, []v1alpha1.NodeWright{
+				runtimeRequiredNodeWright(nodeName+"-live", selector),
+				released(runtimeRequiredNodeWright(nodeName+"-released", selector)),
+			}, nodeName+"-live"))
+		})
+
+		It("keeps the taint on a node that only the released NodeWright still selects", func() {
+			const nodeName = "released-only-node"
+			selector := map[string]string{"runtime-required-removal-test": nodeName}
+			Expect(untaint(nodeName, []v1alpha1.NodeWright{
+				released(runtimeRequiredNodeWright(nodeName+"-released", selector)),
+			})).To(ContainElement(newTaint))
+		})
+	})
 })
 
 var _ = Describe("HandleFinalizer merge patch", func() {
@@ -7855,6 +8245,389 @@ var _ = Describe("drain blocked by non-interrupt pods multi-node reconcile", fun
 		readyA, err = r.EnsureNodeIsReadyForInterrupt(ctx, nodeWrapperA, &pkg)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(readyA).To(BeTrue(), "node-a should be ready for interrupt once non-interrupt pods are gone")
+	})
+})
+
+// Fake client only: the suite's envtest manager could reconcile a Node these specs select between
+// their steps.
+var _ = Describe("HandleFinalizer and the runtime-required taint", func() {
+	const nodeName = "runtime-required-finalizer-node"
+	nodeLabels := map[string]string{"runtime-required-finalizer-test": "true"}
+	configuredTaint := corev1.Taint{Key: "nodewright.nvidia.com", Value: "runtime-required", Effect: corev1.TaintEffectNoSchedule}
+	legacyTaint := corev1.Taint{Key: "skyhook.nvidia.com", Value: "runtime-required", Effect: corev1.TaintEffectNoSchedule}
+	unrelatedTaint := corev1.Taint{Key: "nvidia.com/gpu", Value: "present", Effect: corev1.TaintEffectNoSchedule}
+	pkg := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "pkg", Version: "1.0.0"}, Image: "example/pkg"}
+
+	newNodeWright := func(name string, runtimeRequired bool) *v1alpha1.NodeWright {
+		return &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Generation: 1, Finalizers: []string{SkyhookFinalizer}},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector:    metav1.LabelSelector{MatchLabels: nodeLabels},
+				RuntimeRequired: runtimeRequired,
+				Packages:        v1alpha1.Packages{pkg.Name: pkg},
+			},
+		}
+	}
+	deleting := func(nw *v1alpha1.NodeWright) *v1alpha1.NodeWright {
+		nw.DeletionTimestamp = ptr(metav1.Now())
+		return nw
+	}
+
+	// The package is erroring for every owner, so no NodeWright ever completed on the node.
+	newNode := func(owners ...string) *corev1.Node {
+		raw, err := json.Marshal(v1alpha1.NodeState{pkg.GetUniqueName(): {
+			Name: pkg.Name, Version: pkg.Version, Image: pkg.Image, Stage: v1alpha1.StageApply, State: v1alpha1.StateErroring,
+		}})
+		Expect(err).ToNot(HaveOccurred())
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: nodeLabels, Annotations: map[string]string{}},
+			Spec:       corev1.NodeSpec{Taints: []corev1.Taint{configuredTaint, legacyTaint, unrelatedTaint}},
+		}
+		for _, owner := range owners {
+			node.Annotations[nodeStateAnnotationKey(owner)] = string(raw)
+		}
+		return node
+	}
+
+	newReconciler := func(funcs interceptor.Funcs, objects ...client.Object) (*SkyhookReconciler, client.Client) {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		fakeClient := newFakeClientBuilder().
+			WithScheme(scheme).
+			WithObjects(objects...).
+			WithStatusSubresource(&v1alpha1.NodeWright{}).
+			Build()
+		c := interceptor.NewClient(fakeClient, funcs)
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), opts)
+		Expect(err).ToNot(HaveOccurred())
+		return r, c
+	}
+
+	snapshot := func(c client.Client) *clusterState {
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		cs, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		return cs
+	}
+
+	finalize := func(r *SkyhookReconciler, c client.Client, deleted string) (bool, error) {
+		cs := snapshot(c)
+		idx := slices.IndexFunc(cs.skyhooks, func(s SkyhookNodes) bool { return s.GetSkyhook().Name == deleted })
+		Expect(idx).ToNot(Equal(-1))
+		return r.HandleFinalizer(ctx, cs.skyhooks[idx], cs)
+	}
+
+	liveNode := func(c client.Client) *corev1.Node {
+		GinkgoHelper()
+		node := &corev1.Node{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, node)).To(Succeed())
+		return node
+	}
+
+	It("removes every recognised runtime-required taint from a node no other runtime-required NodeWright selects", func() {
+		r, c := newReconciler(interceptor.Funcs{}, deleting(newNodeWright("gate", true)), newNode("gate"))
+
+		handled, err := finalize(r, c, "gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(unrelatedTaint))
+		Expect(c.Get(ctx, types.NamespacedName{Name: "gate"}, &v1alpha1.NodeWright{})).To(Satisfy(apierrors.IsNotFound))
+	})
+
+	DescribeTable("keeps the runtime-required taints on a same-name replacement", func(replaceOn types.PatchType, expectedTaintPatches int) {
+		const gateName = "gate"
+		listed := newNode(gateName)
+		listed.UID = "listed-node"
+		listed.Annotations[fmt.Sprintf("%s/cordon_%s", v1alpha1.METADATA_PREFIX, gateName)] = "true"
+		replacement := newNode()
+		replacement.UID = "replacement-node"
+		taintPatches := 0
+
+		r, c := newReconciler(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, isNode := obj.(*corev1.Node); isNode {
+					if patch.Type() == types.MergePatchType {
+						taintPatches++
+					}
+					if patch.Type() == replaceOn && obj.GetUID() == listed.UID {
+						Expect(cl.Delete(ctx, listed)).To(Succeed())
+						Expect(cl.Create(ctx, replacement)).To(Succeed())
+						if replaceOn == types.MergePatchType {
+							return apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, obj.GetName(), fmt.Errorf("node replaced before taint patch"))
+						}
+					}
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}, deleting(newNodeWright(gateName, true)), listed)
+
+		handled, err := finalize(r, c, gateName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		node := liveNode(c)
+		Expect(node.UID).To(Equal(replacement.UID))
+		Expect(node.Spec.Taints).To(ConsistOf(configuredTaint, legacyTaint, unrelatedTaint))
+		Expect(taintPatches).To(Equal(expectedTaintPatches))
+		Expect(c.Get(ctx, types.NamespacedName{Name: gateName}, &v1alpha1.NodeWright{})).To(Satisfy(apierrors.IsNotFound))
+	},
+		Entry("before the first taint read", types.StrategicMergePatchType, 0),
+		Entry("after a conflict on the first taint patch", types.MergePatchType, 1),
+	)
+
+	It("keeps the taints when the node gains a label selected by another runtime-required NodeWright", func() {
+		const gateName = "gate"
+		const newLabel = "other-gate"
+		listed := newNode(gateName)
+		listed.Annotations[fmt.Sprintf("%s/cordon_%s", v1alpha1.METADATA_PREFIX, gateName)] = "true"
+		other := newNodeWright("other-gate", true)
+		other.Spec.NodeSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{
+			Key: newLabel, Operator: metav1.LabelSelectorOpExists,
+		}}
+		r, c := newReconciler(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, isNode := obj.(*corev1.Node); isNode && patch.Type() == types.StrategicMergePatchType {
+					live := liveNode(cl)
+					live.Labels[newLabel] = "true"
+					Expect(cl.Update(ctx, live)).To(Succeed())
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}, deleting(newNodeWright(gateName, true)), other, listed)
+
+		handled, err := finalize(r, c, gateName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		node := liveNode(c)
+		Expect(node.Labels).To(HaveKey(newLabel))
+		Expect(node.Spec.Taints).To(ConsistOf(configuredTaint, legacyTaint, unrelatedTaint))
+	})
+
+	It("rechecks a newly created runtime-required NodeWright after a taint patch conflict", func() {
+		const gateName = "gate"
+		taintPatches := 0
+		r, c := newReconciler(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, isNode := obj.(*corev1.Node); isNode && patch.Type() == types.MergePatchType {
+					taintPatches++
+					if taintPatches == 1 {
+						Expect(cl.Create(ctx, newNodeWright("new-gate", true))).To(Succeed())
+						return apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, obj.GetName(), fmt.Errorf("simulated concurrent node update"))
+					}
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}, deleting(newNodeWright(gateName, true)), newNode(gateName))
+
+		handled, err := finalize(r, c, gateName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(configuredTaint, legacyTaint, unrelatedTaint))
+		Expect(taintPatches).To(Equal(1))
+	})
+
+	It("does not cordon the node it untaints, even with runtimeRequiredCordonAfter", func() {
+		gate := newNodeWright("gate", true)
+		gate.Spec.RuntimeRequiredCordonAfter = true
+		r, c := newReconciler(interceptor.Funcs{}, deleting(gate), newNode("gate"))
+
+		handled, err := finalize(r, c, "gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		node := liveNode(c)
+		Expect(node.Spec.Taints).To(ConsistOf(unrelatedTaint))
+		Expect(node.Spec.Unschedulable).To(BeFalse())
+		Expect(node.Annotations).ToNot(HaveKey(v1alpha1.RuntimeRequiredCordonAnnotation))
+	})
+
+	It("does not cordon for a released NodeWright when the remaining one completes", func() {
+		releasedGate := deleting(newNodeWright("released-gate", true))
+		releasedGate.Spec.RuntimeRequiredCordonAfter = true
+		releasedGate.Finalizers = append(releasedGate.Finalizers, "example.com/foreign")
+		r, c := newReconciler(interceptor.Funcs{}, releasedGate, newNodeWright("live-gate", true), newNode("released-gate"))
+
+		// The foreign finalizer keeps the deleted NodeWright visible after our cleanup.
+		handled, err := finalize(r, c, "released-gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		stored := &v1alpha1.NodeWright{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: "released-gate"}, stored)).To(Succeed())
+		Expect(stored.Finalizers).To(ConsistOf("example.com/foreign"))
+		Expect(liveNode(c).Spec.Taints).To(ContainElement(configuredTaint))
+
+		// The live NodeWright completes in the next pass. Only its cordonAfter setting counts.
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		state, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		idx := slices.IndexFunc(state.skyhooks, func(s SkyhookNodes) bool {
+			return s.GetSkyhook().Name == "live-gate"
+		})
+		Expect(idx).ToNot(Equal(-1))
+		_, live := state.skyhooks[idx].GetNode(nodeName)
+		Expect(live).ToNot(BeNil())
+		Expect(live.Upsert(pkg.PackageRef, pkg.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")).To(Succeed())
+
+		Expect(r.HandleRuntimeRequired(ctx, state, nodes, nil)).To(Succeed())
+		node := liveNode(c)
+		Expect(node.Spec.Taints).To(ConsistOf(unrelatedTaint))
+		Expect(node.Spec.Unschedulable).To(BeFalse())
+		Expect(node.Annotations).ToNot(HaveKey(v1alpha1.RuntimeRequiredCordonAnnotation))
+	})
+
+	It("does not re-taint after cleanup when a foreign finalizer retains the deleted NodeWright", func() {
+		gate := deleting(newNodeWright("gate", true))
+		gate.Spec.AutoTaintNewNodes = true
+		gate.Finalizers = append(gate.Finalizers, "example.com/foreign")
+		// The gate only ever reported the node blocked, so the node has no package state for
+		// deletion cleanup to keep.
+		statusKey := fmt.Sprintf("%s/status_%s", v1alpha1.METADATA_PREFIX, "gate")
+		blocked := newNode()
+		blocked.Annotations[statusKey] = string(v1alpha1.StatusBlocked)
+		r, c := newReconciler(interceptor.Funcs{}, gate, blocked)
+
+		handled, err := finalize(r, c, "gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		stored := &v1alpha1.NodeWright{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: "gate"}, stored)).To(Succeed())
+		Expect(stored.Finalizers).To(ConsistOf("example.com/foreign"))
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(unrelatedTaint))
+
+		// Metadata cleanup removed the blocked status, so the node looks new again; the next
+		// pass must ignore the terminating NodeWright instead of applying the NoSchedule taint again.
+		for key := range liveNode(c).Annotations {
+			Expect(key).ToNot(HavePrefix(v1alpha1.METADATA_PREFIX + "/"))
+		}
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		state, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(state.getAutoTaintNodes(r.opts.GetRuntimeRequiredTaints())).To(BeEmpty())
+		changed, untainted, err := r.HandleAutoTaint(ctx, state)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(changed).To(BeFalse())
+		Expect(untainted).To(BeEmpty())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(unrelatedTaint))
+	})
+
+	It("resets a rebooted node without re-tainting it for a released NodeWright", func() {
+		const gateName = "gate"
+		const oldBootID, newBootID = "boot-A", "boot-B"
+		gate := deleting(newNodeWright(gateName, true))
+		gate.Spec.AutoTaintNewNodes = true
+		gate.Finalizers = append(gate.Finalizers, "example.com/foreign")
+		gate.Status.NodeBootIds = map[string]string{nodeName: oldBootID}
+		listed := newNode(gateName)
+		listed.Status.NodeInfo.BootID = oldBootID
+		r, c := newReconciler(interceptor.Funcs{}, gate, listed)
+		r.opts.ReapplyOnReboot = true
+
+		handled, err := finalize(r, c, gateName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		node := liveNode(c)
+		Expect(node.Spec.Taints).To(ConsistOf(unrelatedTaint))
+		Expect(node.Annotations).To(HaveKey(nodeStateAnnotationKey(gateName)))
+		node.Status.NodeInfo.BootID = newBootID
+		Expect(c.Status().Update(ctx, node)).To(Succeed())
+
+		updated, pending, unreset, err := r.TrackReboots(ctx, snapshot(c))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(pending).To(BeEmpty())
+		Expect(unreset).To(BeEmpty())
+		stored := &v1alpha1.NodeWright{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: gateName}, stored)).To(Succeed())
+		Expect(stored.Finalizers).To(ConsistOf("example.com/foreign"))
+		Expect(stored.Status.NodeBootIds).To(HaveKeyWithValue(nodeName, newBootID))
+		node = liveNode(c)
+		Expect(node.Annotations).ToNot(HaveKey(nodeStateAnnotationKey(gateName)))
+		Expect(node.Spec.Taints).To(ConsistOf(unrelatedTaint))
+	})
+
+	It("keeps the taints while another runtime-required NodeWright selects the node", func() {
+		r, c := newReconciler(interceptor.Funcs{},
+			deleting(newNodeWright("gate", true)), newNodeWright("other-gate", true), newNode("gate", "other-gate"))
+
+		handled, err := finalize(r, c, "gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(configuredTaint, legacyTaint, unrelatedTaint))
+	})
+
+	It("removes the taints when the other deleting NodeWright has released the finalizer but is still listed", func() {
+		held := deleting(newNodeWright("held-gate", true))
+		held.Finalizers = append(held.Finalizers, "example.com/foreign")
+		r, c := newReconciler(interceptor.Funcs{}, held, deleting(newNodeWright("gate", true)), newNode("held-gate", "gate"))
+
+		// held-gate goes first and keeps the taint for gate, which still has its cleanup to run.
+		// The foreign finalizer then keeps held-gate listed after it releases SkyhookFinalizer.
+		handled, err := finalize(r, c, "held-gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		stored := &v1alpha1.NodeWright{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: "held-gate"}, stored)).To(Succeed())
+		Expect(stored.Finalizers).To(ConsistOf("example.com/foreign"))
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(configuredTaint, legacyTaint, unrelatedTaint))
+
+		handled, err = finalize(r, c, "gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(unrelatedTaint))
+	})
+
+	It("does not count a NodeWright that is not runtime-required as another gate", func() {
+		r, c := newReconciler(interceptor.Funcs{},
+			deleting(newNodeWright("gate", true)), newNodeWright("plain", false), newNode("gate", "plain"))
+
+		handled, err := finalize(r, c, "gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(unrelatedTaint))
+	})
+
+	It("leaves the taints alone when the deleted NodeWright is not runtime-required", func() {
+		r, c := newReconciler(interceptor.Funcs{}, deleting(newNodeWright("plain", false)), newNode("plain"))
+
+		handled, err := finalize(r, c, "plain")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(configuredTaint, legacyTaint, unrelatedTaint))
+	})
+
+	It("keeps the finalizer when the taints cannot be removed, and removes them on the next pass", func() {
+		denied := true
+		r, c := newReconciler(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, isNode := obj.(*corev1.Node); isNode && denied && patch.Type() == types.MergePatchType {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "nodes"}, obj.GetName(), fmt.Errorf("simulated admission denial"))
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}, deleting(newNodeWright("gate", true)), newNode("gate"))
+
+		handled, err := finalize(r, c, "gate")
+		Expect(err).To(MatchError(ContainSubstring("removing runtime-required taints")))
+		Expect(handled).To(BeFalse())
+		stored := &v1alpha1.NodeWright{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: "gate"}, stored)).To(Succeed())
+		Expect(stored.Finalizers).To(ContainElement(SkyhookFinalizer))
+		Expect(liveNode(c).Spec.Taints).To(ContainElement(configuredTaint))
+
+		denied = false
+		handled, err = finalize(r, c, "gate")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(liveNode(c).Spec.Taints).To(ConsistOf(unrelatedTaint))
 	})
 })
 
@@ -8583,7 +9356,7 @@ var _ = Describe("Persistent reboot cleanup denial", func() {
 				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			},
 		})
-		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), SkyhookOperatorOptions{Namespace: "nodewright", CopyDirRoot: "/var/lib/skyhook", AgentLogRoot: "/var/log/skyhook", RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule", AgentImage: "ghcr.io/nvidia/nodewright/agent:1.2.3", PauseImage: "registry.k8s.io/pause:3.10", MaxInterval: 10 * time.Minute, ReapplyOnReboot: true, JobOperatorOptions: JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3}})
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), SkyhookOperatorOptions{Namespace: "nodewright", CopyDirRoot: "/var/lib/skyhook", AgentLogRoot: "/var/log/skyhook", RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule", AgentImage: "ghcr.io/nvidia/nodewright/agent:1.2.3", MaxInterval: 10 * time.Minute, ReapplyOnReboot: true, JobOperatorOptions: JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3}})
 		Expect(err).ToNot(HaveOccurred())
 		var failures []error
 		for range 12 {
@@ -8742,5 +9515,608 @@ var _ = Describe("Reboot before the first package Job", func() {
 		started, err := wrapped.DrainStartedAt()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(started.Time).To(Equal(clock.Now()))
+	})
+})
+
+var _ = Describe("aggregateNodeStatus", func() {
+	DescribeTable("a node's Status across the NodeWrights that count on it",
+		func(statuses []v1alpha1.Status, want v1alpha1.Status, counted bool) {
+			got, ok := aggregateNodeStatus(statuses)
+			Expect(ok).To(Equal(counted))
+			Expect(got).To(Equal(want))
+		},
+		Entry("no NodeWright counts", nil, v1alpha1.Status(""), false),
+		Entry("every one is complete", []v1alpha1.Status{v1alpha1.StatusComplete, v1alpha1.StatusComplete}, v1alpha1.StatusComplete, true),
+		Entry("one is in progress", []v1alpha1.Status{v1alpha1.StatusComplete, v1alpha1.StatusInProgress}, v1alpha1.StatusInProgress, true),
+		Entry("erroring comes before in progress", []v1alpha1.Status{v1alpha1.StatusInProgress, v1alpha1.StatusErroring}, v1alpha1.StatusErroring, true),
+		Entry("blocked comes before in progress", []v1alpha1.Status{v1alpha1.StatusInProgress, v1alpha1.StatusBlocked}, v1alpha1.StatusBlocked, true),
+		Entry("in progress comes before paused", []v1alpha1.Status{v1alpha1.StatusPaused, v1alpha1.StatusInProgress}, v1alpha1.StatusInProgress, true),
+		Entry("paused comes before waiting", []v1alpha1.Status{v1alpha1.StatusWaiting, v1alpha1.StatusPaused}, v1alpha1.StatusPaused, true),
+		Entry("one is waiting", []v1alpha1.Status{v1alpha1.StatusComplete, v1alpha1.StatusWaiting}, v1alpha1.StatusWaiting, true),
+		Entry("one is unknown", []v1alpha1.Status{v1alpha1.StatusComplete, v1alpha1.StatusUnknown}, v1alpha1.StatusUnknown, true),
+		Entry("a Status outside the precedence reads unknown", []v1alpha1.Status{v1alpha1.StatusComplete, v1alpha1.StatusDisabled}, v1alpha1.StatusUnknown, true),
+	)
+})
+
+// Fake client only: the suite's envtest manager could reconcile a Node these specs select between
+// their steps.
+var _ = Describe("HandleNodeStatusLabels", func() {
+	const nodeName = "node-status-labels-node"
+	nodeLabels := map[string]string{"node-status-labels-test": "true"}
+	t0 := time.Date(2026, time.November, 20, 9, 30, 0, 0, time.UTC)
+	earlier := "2026-11-01T08:00:00Z"
+
+	newNodeWright := func(name string, annotations map[string]string) *v1alpha1.NodeWright {
+		return &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: annotations},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector: metav1.LabelSelector{MatchLabels: nodeLabels},
+				Packages: v1alpha1.Packages{
+					"pkg": {PackageRef: v1alpha1.PackageRef{Name: "pkg", Version: "1.0.0"}, Image: "example/pkg"},
+				},
+			},
+		}
+	}
+
+	// newNode builds the node with each NodeWright's Status on it, as the per-NodeWright status
+	// annotation records it.
+	newNode := func(selected bool, statuses map[string]v1alpha1.Status, labels, annotations map[string]string) *corev1.Node {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: map[string]string{}, Annotations: map[string]string{}}}
+		if selected {
+			maps.Copy(node.Labels, nodeLabels)
+		}
+		for name, status := range statuses {
+			node.Annotations[fmt.Sprintf("%s/status_%s", v1alpha1.METADATA_PREFIX, name)] = string(status)
+		}
+		maps.Copy(node.Labels, labels)
+		maps.Copy(node.Annotations, annotations)
+		return node
+	}
+
+	newReconciler := func(funcs interceptor.Funcs, objects ...client.Object) (*SkyhookReconciler, client.Client) {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(skyhookv1.AddToScheme(scheme)).To(Succeed())
+		fakeClient := newFakeClientBuilder().
+			WithScheme(scheme).
+			WithObjects(objects...).
+			WithStatusSubresource(&v1alpha1.NodeWright{}).
+			Build()
+		c := interceptor.NewClient(fakeClient, funcs)
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), opts)
+		Expect(err).ToNot(HaveOccurred())
+		r.clock = testingclock.NewFakePassiveClock(t0)
+		return r, c
+	}
+
+	// label runs the handler on the pass's snapshot, read back from the client as a reconcile
+	// would see it, and returns the node as it then is.
+	label := func(r *SkyhookReconciler, c client.Client, keep ...string) *corev1.Node {
+		GinkgoHelper()
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		cs, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(r.HandleNodeStatusLabels(ctx, cs, nodes, keep)).To(Succeed())
+		node := &corev1.Node{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, node)).To(Succeed())
+		return node
+	}
+
+	It("labels the node with its Status across the NodeWrights that select it", func() {
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil), newNodeWright("b", nil),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete, "b": v1alpha1.StatusInProgress}, nil, nil))
+
+		node := label(r, c)
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.NodeStatusLabel, string(v1alpha1.StatusInProgress)))
+		Expect(node.Labels).ToNot(HaveKey(v1alpha1.BootstrappedLabel))
+		Expect(node.Annotations).ToNot(HaveKey(v1alpha1.BootstrappedAtAnnotation))
+	})
+
+	It("marks the node bootstrapped the first time its Status is complete", func() {
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil), newNodeWright("b", nil),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete, "b": v1alpha1.StatusComplete}, nil, nil))
+
+		node := label(r, c)
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.NodeStatusLabel, string(v1alpha1.StatusComplete)))
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.BootstrappedLabel, "true"))
+		Expect(node.Annotations).To(HaveKeyWithValue(v1alpha1.BootstrappedAtAnnotation, t0.Format(time.RFC3339)))
+	})
+
+	It("keeps the bootstrapped marker and its time when the node goes back to work", func() {
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil), newNodeWright("b", nil),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete, "b": v1alpha1.StatusInProgress},
+				map[string]string{v1alpha1.NodeStatusLabel: string(v1alpha1.StatusComplete), v1alpha1.BootstrappedLabel: "true"},
+				map[string]string{v1alpha1.BootstrappedAtAnnotation: earlier}))
+
+		node := label(r, c)
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.NodeStatusLabel, string(v1alpha1.StatusInProgress)))
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.BootstrappedLabel, "true"))
+		Expect(node.Annotations).To(HaveKeyWithValue(v1alpha1.BootstrappedAtAnnotation, earlier))
+	})
+
+	It("sets the bootstrapped label again without restamping a time that is still there", func() {
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete},
+				map[string]string{v1alpha1.NodeStatusLabel: string(v1alpha1.StatusComplete)},
+				map[string]string{v1alpha1.BootstrappedAtAnnotation: earlier}))
+
+		node := label(r, c)
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.BootstrappedLabel, "true"))
+		Expect(node.Annotations).To(HaveKeyWithValue(v1alpha1.BootstrappedAtAnnotation, earlier))
+	})
+
+	It("leaves a disabled NodeWright out", func() {
+		disabled := map[string]string{v1alpha1.METADATA_PREFIX + "/disable": "true"}
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil), newNodeWright("b", disabled),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete, "b": v1alpha1.StatusDisabled}, nil, nil))
+
+		node := label(r, c)
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.NodeStatusLabel, string(v1alpha1.StatusComplete)))
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.BootstrappedLabel, "true"))
+	})
+
+	It("does not count a paused NodeWright as complete", func() {
+		paused := map[string]string{v1alpha1.METADATA_PREFIX + "/pause": "true"}
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil), newNodeWright("b", paused),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete, "b": v1alpha1.StatusPaused}, nil, nil))
+
+		node := label(r, c)
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.NodeStatusLabel, string(v1alpha1.StatusPaused)))
+		Expect(node.Labels).ToNot(HaveKey(v1alpha1.BootstrappedLabel))
+	})
+
+	It("removes the status label from a node no NodeWright selects any more, and keeps the bootstrapped marker", func() {
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil),
+			newNode(false, nil,
+				map[string]string{v1alpha1.NodeStatusLabel: string(v1alpha1.StatusComplete), v1alpha1.BootstrappedLabel: "true"},
+				map[string]string{v1alpha1.BootstrappedAtAnnotation: earlier}))
+
+		node := label(r, c)
+		Expect(node.Labels).ToNot(HaveKey(v1alpha1.NodeStatusLabel))
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.BootstrappedLabel, "true"))
+		Expect(node.Annotations).To(HaveKeyWithValue(v1alpha1.BootstrappedAtAnnotation, earlier))
+	})
+
+	It("writes nothing on a node no NodeWright selects", func() {
+		patches := 0
+		r, c := newReconciler(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				patches++
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}, newNodeWright("a", nil), newNode(false, nil, nil, nil))
+
+		node := label(r, c)
+		Expect(patches).To(BeZero())
+		Expect(node.Labels).ToNot(HaveKey(v1alpha1.NodeStatusLabel))
+		Expect(node.Labels).ToNot(HaveKey(v1alpha1.BootstrappedLabel))
+	})
+
+	It("sends no patch when the labels are already current", func() {
+		patches := 0
+		r, c := newReconciler(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				patches++
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}, newNodeWright("a", nil),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete},
+				map[string]string{v1alpha1.NodeStatusLabel: string(v1alpha1.StatusComplete), v1alpha1.BootstrappedLabel: "true"},
+				map[string]string{v1alpha1.BootstrappedAtAnnotation: earlier}))
+
+		label(r, c)
+		Expect(patches).To(BeZero())
+	})
+
+	It("leaves a node whose reboot reset has not landed as it is", func() {
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil),
+			newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete},
+				map[string]string{v1alpha1.NodeStatusLabel: string(v1alpha1.StatusInProgress)}, nil))
+
+		node := label(r, c, nodeName)
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.NodeStatusLabel, string(v1alpha1.StatusInProgress)))
+		Expect(node.Labels).ToNot(HaveKey(v1alpha1.BootstrappedLabel))
+	})
+
+	It("leaves a node alone that replaced the listed one under the same name", func() {
+		listed := newNode(true, map[string]v1alpha1.Status{"a": v1alpha1.StatusComplete}, nil, nil)
+		listed.UID = "listed-node"
+		r, c := newReconciler(interceptor.Funcs{}, newNodeWright("a", nil), listed)
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		cs, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+
+		// The listed node goes, and a new one joins under its name before the labels are written.
+		Expect(c.Delete(ctx, listed)).To(Succeed())
+		replacement := newNode(true, nil, nil, nil)
+		replacement.UID = "replacement-node"
+		Expect(c.Create(ctx, replacement)).To(Succeed())
+
+		Expect(r.HandleNodeStatusLabels(ctx, cs, nodes, nil)).To(Succeed())
+		live := &corev1.Node{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, live)).To(Succeed())
+		Expect(live.UID).To(Equal(types.UID("replacement-node")))
+		Expect(live.Labels).ToNot(HaveKey(v1alpha1.NodeStatusLabel))
+		Expect(live.Labels).ToNot(HaveKey(v1alpha1.BootstrappedLabel))
+		Expect(live.Annotations).ToNot(HaveKey(v1alpha1.BootstrappedAtAnnotation))
+	})
+
+	It("removes the status label once the last NodeWright is gone", func() {
+		r, c := newReconciler(interceptor.Funcs{},
+			newNode(true, nil,
+				map[string]string{v1alpha1.NodeStatusLabel: string(v1alpha1.StatusComplete), v1alpha1.BootstrappedLabel: "true"},
+				map[string]string{v1alpha1.BootstrappedAtAnnotation: earlier}))
+
+		_, err := r.Reconcile(ctx, globalReconcileKey)
+		Expect(err).ToNot(HaveOccurred())
+		node := &corev1.Node{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, node)).To(Succeed())
+		Expect(node.Labels).ToNot(HaveKey(v1alpha1.NodeStatusLabel))
+		Expect(node.Labels).To(HaveKeyWithValue(v1alpha1.BootstrappedLabel, "true"))
+		Expect(node.Annotations).To(HaveKeyWithValue(v1alpha1.BootstrappedAtAnnotation, earlier))
+	})
+})
+
+var _ = Describe("per-node metadata ConfigMaps", func() {
+	const (
+		name      = "node-meta"
+		namespace = "nodewright"
+	)
+	nodeMetaLabel := v1alpha1.METADATA_PREFIX + "/skyhook-node-meta"
+	pkg := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "demo", Version: "1.0.0"}, Image: "example/demo"}
+
+	options := func(on bool) SkyhookOperatorOptions {
+		return SkyhookOperatorOptions{
+			Namespace: namespace, CopyDirRoot: "/var/lib/skyhook", AgentLogRoot: "/var/log/skyhook",
+			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
+			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3", MaxInterval: 10 * time.Minute,
+			NodeMetadataConfigMaps: on,
+			JobOperatorOptions:     JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3},
+		}
+	}
+
+	newScheme := func() *runtime.Scheme {
+		s := runtime.NewScheme()
+		Expect(corev1.AddToScheme(s)).To(Succeed())
+		Expect(batchv1.AddToScheme(s)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(s)).To(Succeed())
+		Expect(skyhookv1.AddToScheme(s)).To(Succeed())
+		return s
+	}
+
+	newReconciler := func(s *runtime.Scheme, c client.Client, on bool) *SkyhookReconciler {
+		r, err := NewSkyhookReconciler(s, c, c, events.NewFakeRecorder(100), options(on))
+		Expect(err).NotTo(HaveOccurred())
+		return r
+	}
+
+	newNodeWright := func() *v1alpha1.NodeWright {
+		return &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, UID: "node-meta-uid", Generation: 1, Finalizers: []string{SkyhookFinalizer},
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version": version.VERSION},
+			},
+			Spec: v1alpha1.NodeWrightSpec{
+				InterruptionBudget: v1alpha1.InterruptionBudget{Count: kptr.To(1)},
+				Packages:           v1alpha1.Packages{pkg.Name: pkg},
+			},
+		}
+	}
+
+	configMapName := func(nodeName string) string { return generateSafeName(253, name, nodeName, "metadata") }
+
+	// Controlled by the NodeWright, as the operator writes them.
+	metadataConfigMap := func(nodeName string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: configMapName(nodeName), Namespace: namespace, Labels: map[string]string{nodeMetaLabel: name},
+				UID: types.UID("cm-" + nodeName),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1alpha1.GroupVersion.String(), Kind: "NodeWright", Name: name, UID: "node-meta-uid", Controller: kptr.To(true),
+				}},
+			},
+			Data: map[string]string{"annotations.json": "{}", "labels.json": "{}", "packages.json": "{}"},
+		}
+	}
+
+	metadataConfigMapNames := func(c client.Client) []string {
+		list := &corev1.ConfigMapList{}
+		Expect(c.List(ctx, list, client.InNamespace(namespace), client.MatchingLabels{nodeMetaLabel: name})).To(Succeed())
+		names := make([]string, 0, len(list.Items))
+		for _, cm := range list.Items {
+			names = append(names, cm.Name)
+		}
+		return names
+	}
+
+	namesConfigMap := func(spec corev1.PodSpec, cmName string) bool {
+		for _, v := range spec.Volumes {
+			if v.ConfigMap != nil && v.ConfigMap.Name == cmName {
+				return true
+			}
+		}
+		return false
+	}
+
+	mountsNodeMetadata := func(spec corev1.PodSpec) bool {
+		for _, ctr := range slices.Concat(spec.InitContainers, spec.Containers) {
+			for _, m := range ctr.VolumeMounts {
+				if m.MountPath == "/skyhook-package/node-metadata" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	DescribeTable("a reconcile that starts a package Job", func(on bool) {
+		nw := newNodeWright()
+		nw.Status.NodeBootIds = map[string]string{"node-a": ""}
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "node-a",
+				Labels:      map[string]string{"pool": "gpu"},
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version_" + name: version.VERSION},
+			},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+		}
+		s := newScheme()
+		// Counted at create, since a ConfigMap written and then swept again would leave no trace.
+		created := 0
+		c := newFakeClientBuilder().WithScheme(s).WithObjects(nw, node).
+			WithStatusSubresource(&v1alpha1.NodeWright{}).
+			WithIndex(&corev1.Pod{}, fieldSelectorNodeName, func(obj client.Object) []string {
+				return []string{obj.(*corev1.Pod).Spec.NodeName}
+			}).
+			WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.GetLabels()[nodeMetaLabel]; ok {
+					created++
+				}
+				return cl.Create(ctx, obj, opts...)
+			}}).Build()
+		r := newReconciler(s, c, on)
+		for range 12 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		jobs := &batchv1.JobList{}
+		Expect(c.List(ctx, jobs)).To(Succeed())
+		Expect(jobs.Items).To(HaveLen(1))
+		template := jobs.Items[0].Spec.Template.Spec
+		Expect(namesConfigMap(template, configMapName(node.Name))).To(Equal(on))
+		Expect(mountsNodeMetadata(template)).To(Equal(on))
+		Expect(created > 0).To(Equal(on))
+		if on {
+			Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName(node.Name)))
+		} else {
+			Expect(metadataConfigMapNames(c)).To(BeEmpty())
+		}
+	},
+		Entry("writes no ConfigMap and mounts none when off", false),
+		Entry("writes the ConfigMap and mounts it when on", true),
+	)
+
+	It("deletes them when off, except one an unfinished Job still names, until that Job finishes", func() {
+		inFlight := createJobFromPackage(options(true), &pkg, wrapper.NewSkyhookWrapper(newNodeWright()), "node-a", v1alpha1.StageApply)
+		Expect(namesConfigMap(inFlight.Spec.Template.Spec, configMapName("node-a"))).To(BeTrue())
+		// Carries the label but is not the NodeWright's: another controller owns one, nothing owns the other.
+		foreign := metadataConfigMap("node-foreign")
+		foreign.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "other", UID: "other-uid", Controller: kptr.To(true)}}
+		unowned := metadataConfigMap("node-unowned")
+		unowned.OwnerReferences = nil
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).
+			WithObjects(newNodeWright(), metadataConfigMap("node-a"), metadataConfigMap("node-b"), foreign, unowned, inFlight).
+			WithStatusSubresource(&batchv1.Job{}).Build()
+		r := newReconciler(s, c, false)
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a"), foreign.Name, unowned.Name))
+
+		// Nothing more can go while the Job runs, so later passes are not cut short.
+		updated, err = r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeFalse())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a"), foreign.Name, unowned.Name))
+
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(inFlight), inFlight)).To(Succeed())
+		inFlight.Status.Conditions = []batchv1.JobCondition{
+			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue},
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue},
+		}
+		Expect(c.Status().Update(ctx, inFlight)).To(Succeed())
+
+		updated, err = r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(foreign.Name, unowned.Name))
+	})
+
+	It("leaves them to garbage collection when off and the NodeWright is gone", func() {
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).WithObjects(metadataConfigMap("node-a")).Build()
+		r := newReconciler(s, c, false)
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeFalse())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a")))
+	})
+
+	// Another controller's finalizer keeps a deleted ConfigMap terminating, and the fake client
+	// does the same, so the next pass still lists it.
+	DescribeTable("does not delete a terminating ConfigMap again, so later passes are not cut short", func(on bool) {
+		held := metadataConfigMap("node-gone")
+		held.Finalizers = []string{"example.com/hold"}
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).WithObjects(newNodeWright(), held).Build()
+		r := newReconciler(s, c, on)
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		terminating := &corev1.ConfigMap{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(held), terminating)).To(Succeed())
+		Expect(terminating.DeletionTimestamp.IsZero()).To(BeFalse())
+
+		for range 2 {
+			updated, err = r.ValidateNodeConfigmaps(ctx, name, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(updated).To(BeFalse())
+		}
+	},
+		Entry("with the option off", false),
+		Entry("with the option on, as an orphan", true),
+	)
+
+	It("binds each delete to the UID it checked, and a failed or refused delete does not fail the pass", func() {
+		preconditions := map[string]types.UID{}
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).
+			WithObjects(newNodeWright(), metadataConfigMap("node-a"), metadataConfigMap("node-b"), metadataConfigMap("node-c")).
+			WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				deleteOpts := &client.DeleteOptions{}
+				deleteOpts.ApplyOptions(opts)
+				if deleteOpts.Preconditions != nil && deleteOpts.Preconditions.UID != nil {
+					preconditions[obj.GetName()] = *deleteOpts.Preconditions.UID
+				}
+				switch obj.GetName() {
+				case configMapName("node-b"):
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("denied by policy"))
+				case configMapName("node-c"):
+					// What the apiserver returns when the UID precondition no longer matches.
+					return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("precondition failed: UID"))
+				}
+				return cl.Delete(ctx, obj, opts...)
+			}}).Build()
+		r := newReconciler(s, c, false)
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-b"), configMapName("node-c")))
+		Expect(preconditions).To(Equal(map[string]types.UID{
+			configMapName("node-a"): "cm-node-a",
+			configMapName("node-b"): "cm-node-b",
+			configMapName("node-c"): "cm-node-c",
+		}))
+	})
+
+	It("deletes the ConfigMap of a node no longer selected and refreshes a stale packages.json when on", func() {
+		nw := newNodeWright()
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).
+			WithObjects(nw, metadataConfigMap("node-a"), metadataConfigMap("node-gone")).Build()
+		r := newReconciler(s, c, true)
+		selected, err := wrapper.NewSkyhookNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}, nw)
+		Expect(err).NotTo(HaveOccurred())
+
+		updated, err := r.ValidateNodeConfigmaps(ctx, name, []wrapper.SkyhookNode{selected})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated).To(BeTrue())
+		Expect(metadataConfigMapNames(c)).To(ConsistOf(configMapName("node-a")))
+
+		expected, err := NewSkyhookMetadata(options(true), wrapper.NewSkyhookWrapper(nw)).Marshal()
+		Expect(err).NotTo(HaveOccurred())
+		cm := &corev1.ConfigMap{}
+		Expect(c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: configMapName("node-a")}, cm)).To(Succeed())
+		Expect(cm.Data["packages.json"]).To(Equal(string(expected)))
+	})
+
+	It("writes nothing on a direct upsert when off", func() {
+		s := newScheme()
+		c := newFakeClientBuilder().WithScheme(s).Build()
+		r := newReconciler(s, c, false)
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"pool": "gpu"}}}
+		Expect(r.UpsertNodeLabelsAnnotationsPackages(ctx, wrapper.NewSkyhookWrapper(newNodeWright()), node)).To(Succeed())
+		Expect(metadataConfigMapNames(c)).To(BeEmpty())
+	})
+})
+
+var _ = Describe("nodewright_reconcile_auto_taints_total", func() {
+	nodeLabels := map[string]string{"auto-taint-counter-test": "true"}
+	taint := corev1.Taint{Key: "nodewright.nvidia.com", Value: "runtime-required", Effect: corev1.TaintEffectNoSchedule}
+	marker := v1alpha1.METADATA_PREFIX + "/autoTaint_nodewright.nvidia.com"
+
+	counted := func() float64 {
+		GinkgoHelper()
+		var m dto.Metric
+		Expect(nodewrightReconcileAutoTaints.Write(&m)).To(Succeed())
+		return m.GetCounter().GetValue()
+	}
+
+	It("counts each node the pass taints, and not one tainted before the pass writes, one it cannot taint, or one gone when its patch is retried", func() {
+		node := func(name string) *corev1.Node {
+			return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), Labels: nodeLabels}}
+		}
+		registered := node("tainted-at-registration")
+		registered.Spec.Taints = []corev1.Taint{taint}
+		registered.Annotations = map[string]string{marker: "true"}
+		nw := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: "auto-taint-counter", Generation: 1},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector:      metav1.LabelSelector{MatchLabels: nodeLabels},
+				RuntimeRequired:   true,
+				AutoTaintNewNodes: true,
+			},
+		}
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		base := newFakeClientBuilder().WithScheme(scheme).
+			WithObjects(nw, node("new-a"), node("new-b"), node("raced"), node("denied"), node("vanishing"), registered).Build()
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				switch obj.GetName() {
+				case "denied":
+					return errors.New("denied by admission policy")
+				case "vanishing":
+					// Deleted while its patch was in flight: the patch conflicts, and the retry finds no node.
+					Expect(cl.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "vanishing"}})).To(Succeed())
+					return apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, obj.GetName(), errors.New("the object has been modified"))
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), SkyhookOperatorOptions{
+			Namespace:            "nodewright",
+			CopyDirRoot:          "/var/lib/skyhook",
+			AgentLogRoot:         "/var/log/skyhook",
+			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
+			AgentImage:           "ghcr.io/nvidia/nodewright/agent:1.2.3",
+			MaxInterval:          10 * time.Minute,
+			JobOperatorOptions:   JobOperatorOptions{JobTTLSucceeded: time.Hour, JobTTLFailed: 24 * time.Hour, JobStageTimeout: time.Hour, JobBackoffLimit: 3},
+		})
+		Expect(err).ToNot(HaveOccurred())
+
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		state, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		// "raced" is untainted in the pass's snapshot but carries the taint by the time the pass writes.
+		raced := &corev1.Node{}
+		Expect(base.Get(ctx, types.NamespacedName{Name: "raced"}, raced)).To(Succeed())
+		raced.Spec.Taints = []corev1.Taint{taint}
+		Expect(base.Update(ctx, raced)).To(Succeed())
+
+		before := counted()
+		changed, untainted, err := r.HandleAutoTaint(ctx, state)
+		Expect(err).To(HaveOccurred())
+		Expect(changed).To(BeTrue())
+		Expect(untainted).To(ConsistOf("denied"))
+		Expect(counted() - before).To(Equal(2.0))
 	})
 })

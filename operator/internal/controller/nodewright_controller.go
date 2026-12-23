@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -48,6 +49,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -75,14 +77,10 @@ const (
 	// EventTypeWarning = "Warning"
 	TaintUnschedulable     = corev1.TaintNodeUnschedulable
 	InterruptContainerName = "interrupt"
-	// pauseContainerName is the single main container in the raw-pod builders (a
-	// forever-running pause). The Job builder swaps it for a container that exits 0 so
-	// the pod can reach Succeeded and the Job can complete.
-	pauseContainerName = "pause"
 	// interruptLabelValue is the value of the .../interrupt label (capital "True",
 	// distinct from the lowercase annotationTrueValue "true" used elsewhere).
 	interruptLabelValue = "True"
-	// shellBinary is the shell entrypoint for the init-copy step and the Job's exit-0 container.
+	// shellBinary is the shell entrypoint for the init-copy step and the exit-0 done container.
 	shellBinary = "/bin/sh"
 
 	SkyhookFinalizer = "nodewright.nvidia.com/nodewright"
@@ -148,9 +146,12 @@ type SkyhookOperatorOptions struct {
 	CopyDirRoot          string        `env:"COPY_DIR_ROOT, default=/var/lib/skyhook"`
 	ReapplyOnReboot      bool          `env:"REAPPLY_ON_REBOOT, default=false"`
 	RuntimeRequiredTaint string        `env:"RUNTIME_REQUIRED_TAINT, default=nodewright.nvidia.com=runtime-required:NoSchedule"`
-	PauseImage           string        `env:"PAUSE_IMAGE, default=registry.k8s.io/pause:3.10"`
 	AgentImage           string        `env:"AGENT_IMAGE, default=ghcr.io/nvidia/nodewright/agent:latest"` // TODO: pin a released agent version instead of :latest
 	AgentLogRoot         string        `env:"AGENT_LOG_ROOT, default=/var/log/skyhook"`
+	// NodeMetadataConfigMaps keeps one <nodewright>-<node>-metadata ConfigMap per node and mounts
+	// it into package pods at /skyhook-package/node-metadata. Off, the operator writes and mounts
+	// none, and deletes the ones it wrote before.
+	NodeMetadataConfigMaps bool `env:"NODE_METADATA_CONFIGMAPS, default=false"`
 	// MIGRATION-SHIM: transition-only for the skyhook.nvidia.com -> nodewright.nvidia.com
 	// rename. LegacyCleanupDelay is how long after a Skyhook finishes migrating the
 	// operator keeps its legacy skyhook.nvidia.com node state / pods / ConfigMap labels
@@ -235,14 +236,6 @@ func (o *SkyhookOperatorOptions) Validate() error {
 
 	if !strings.Contains(o.AgentImage, ":") {
 		messages = append(messages, "agent image must contain a tag")
-	}
-
-	if o.PauseImage == "" {
-		messages = append(messages, "pause image must be set")
-	}
-
-	if !strings.Contains(o.PauseImage, ":") {
-		messages = append(messages, "pause image must contain a tag")
 	}
 
 	if o.JobTTLSucceeded < time.Minute {
@@ -353,7 +346,7 @@ type SkyhookReconciler struct {
 	recorder events.EventRecorder
 	opts     SkyhookOperatorOptions
 	dal      dal.DAL
-	// clock is what DrainNode reads the time from, so specs can step it; nil is the real clock.
+	// clock is where the reconciler reads the time, so specs can step it; nil is the real clock.
 	clock clock.PassiveClock
 
 	// evictionRefusals records, per node name, when a PodDisruptionBudget last refused an
@@ -491,7 +484,7 @@ func (r *SkyhookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// if there are no skyhooks, so actually nothing to do, so don't requeue
 	if skyhooks == nil || len(skyhooks.Items) == 0 {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.removeNodeStatusLabels(ctx)
 	}
 
 	// get all nodes
@@ -601,8 +594,7 @@ func (r *SkyhookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return ctrl.Result{RequeueAfter: time.Second * 2}, fmt.Errorf("resuming suspended jobs for skyhook %s: %w", skyhook.GetSkyhook().Name, err)
 		}
 
-		changed := IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), logger)
-		if yes, result, err := shouldReturn(r.persistIntrospectedSkyhook(ctx, clusterState, skyhook, changed)); yes {
+		if yes, result, err := shouldReturn(r.introspectAndPersistSkyhook(ctx, clusterState, skyhook)); yes {
 			return result, err
 		}
 
@@ -623,8 +615,14 @@ func (r *SkyhookReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	// The full node list on purpose: the stale runtimeRequiredCordon cleanup also covers nodes no
 	// NodeWright selects any more, and a node left out of this pass is new, so it has nothing to clean.
 	// A node whose reboot reset did not land still reads complete in memory, so its taint, re-applied
-	// by TrackReboots, must not be removed on that reading.
-	err = r.HandleRuntimeRequired(ctx, clusterState, nodes, unreset)
+	// by TrackReboots, must not be removed on that reading. The node status labels take the same
+	// list, so a node no NodeWright selects any more loses its status label. They skip every node
+	// whose reboot handling has not landed, whatever NodeWright it is for, since a status published
+	// from such a reading, or a bootstrapped marker set on it, would not be true of the node.
+	err = errors.Join(
+		r.HandleRuntimeRequired(ctx, clusterState, nodes, unreset),
+		r.HandleNodeStatusLabels(ctx, clusterState, nodes, slices.Concat(rebootPending, unreset)),
+	)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -763,10 +761,6 @@ func (r *SkyhookReconciler) updateImagePullFailedCondition(ctx context.Context, 
 	}
 	sort.Strings(nodeNames)
 
-	if len(nodeNames) > wrapper.ReadyConditionNodeListLimit {
-		log.FromContext(ctx).Info("ImagePullFailed condition message truncated", "nodewright", nodeWright.Name, "nodes", nodeNames)
-	}
-
 	// Only the first node's detail is spelled out so the message stays bounded however many nodes fail.
 	// The kubelet's reason and message are left out of the condition: they change on every retry
 	// (ErrImagePull, then ImagePullBackOff), which would make it a status write each time. They go
@@ -786,7 +780,7 @@ func (r *SkyhookReconciler) updateImagePullFailedCondition(ctx context.Context, 
 			len(nodeNames), nodeLabel, wrapper.FormatNodeList(nodeNames), first.pkg, first.pull.container, first.pull.reason, first.pull.message)
 	}
 
-	wrapper.AddSkyhookCondition(nodeWright, metav1.Condition{
+	changed := wrapper.AddSkyhookCondition(nodeWright, metav1.Condition{
 		Type:               wrapper.SkyhookConditionImagePullFailed,
 		Status:             metav1.ConditionTrue,
 		ObservedGeneration: nodeWright.Generation,
@@ -794,6 +788,9 @@ func (r *SkyhookReconciler) updateImagePullFailedCondition(ctx context.Context, 
 		Reason:             "ImagePullFailed",
 		Message:            message,
 	})
+	if changed && len(nodeNames) > wrapper.ReadyConditionNodeListLimit {
+		log.FromContext(ctx).V(1).Info("ImagePullFailed condition message truncated", "nodewright", nodeWright.Name, "nodes", nodeNames)
+	}
 	return nil
 }
 
@@ -949,10 +946,6 @@ func (r *SkyhookReconciler) updateDrainBlockedCondition(ctx context.Context, sky
 	if len(blockedNodes) > 0 {
 		sort.Strings(blockedNodes)
 
-		if len(blockedNodes) > wrapper.ReadyConditionNodeListLimit {
-			logger.Info("Condition message truncated for non-interrupt pods", "nodewright", skyhook.GetSkyhook().Name, "nodes", blockedNodes)
-		}
-
 		nodeLabel := "node"
 		if len(blockedNodes) > 1 {
 			nodeLabel = "nodes"
@@ -972,7 +965,7 @@ func (r *SkyhookReconciler) updateDrainBlockedCondition(ctx context.Context, sky
 			)
 		}
 
-		wrapper.AddSkyhookCondition(skyhook.GetSkyhook(), metav1.Condition{
+		changed := wrapper.AddSkyhookCondition(skyhook.GetSkyhook(), metav1.Condition{
 			Type:               wrapper.SkyhookConditionBlocked,
 			Status:             metav1.ConditionTrue,
 			Reason:             wrapper.SkyhookReasonNonInterruptPodsRunning,
@@ -980,6 +973,9 @@ func (r *SkyhookReconciler) updateDrainBlockedCondition(ctx context.Context, sky
 			ObservedGeneration: skyhook.GetSkyhook().Generation,
 			LastTransitionTime: metav1.Now(),
 		})
+		if changed && len(blockedNodes) > wrapper.ReadyConditionNodeListLimit {
+			logger.V(1).Info("Condition message truncated for non-interrupt pods", "nodewright", skyhook.GetSkyhook().Name, "nodes", blockedNodes)
+		}
 	} else if existing != nil && existing.Reason == wrapper.SkyhookReasonNonInterruptPodsRunning {
 		wrapper.RemoveSkyhookConditionTypeAndReason(skyhook.GetSkyhook(), wrapper.SkyhookConditionBlocked, wrapper.SkyhookReasonNonInterruptPodsRunning)
 	}
@@ -1069,11 +1065,25 @@ func hasReadyNodesForSkyhook(skyhook SkyhookNodes, allSkyhooks []SkyhookNodes) (
 	return false, nil
 }
 
-// persistIntrospectedSkyhook reports and saves state after introspection.
+// introspectSkyhook runs IntrospectSkyhook with what the NodeWright's package Jobs say.
+func (r *SkyhookReconciler) introspectSkyhook(ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes) (bool, error) {
+	jobs, err := r.listPackageJobs(ctx, skyhook.GetSkyhook())
+	if err != nil {
+		return false, fmt.Errorf("introspecting node status: %w", err)
+	}
+	return IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), jobs, log.FromContext(ctx)), nil
+}
+
+// introspectAndPersistSkyhook introspects the NodeWright, then reports and saves state.
 // Status-only bookkeeping is persisted without forcing an early requeue.
-func (r *SkyhookReconciler) persistIntrospectedSkyhook(
-	ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes, changed bool,
+func (r *SkyhookReconciler) introspectAndPersistSkyhook(
+	ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes,
 ) (bool, error) {
+	changed, err := r.introspectSkyhook(ctx, clusterState, skyhook)
+	if err != nil {
+		return false, err
+	}
+
 	skyhook.ReportState()
 	if !changed && !skyhook.GetSkyhook().Updated {
 		return false, nil
@@ -1626,8 +1636,8 @@ func (r *SkyhookReconciler) setSuspendOnUnfinishedJobs(ctx context.Context, skyh
 // names the nodes to hold from selection: a reboot whose taint re-apply, reset, or Job cleanup
 // could not be written, and, in a pass with any such error, the resets that did land. A disabled
 // NodeWright holds nothing, since it starts no work. The second names the nodes whose reset did
-// not land, for every NodeWright: in memory they still read complete, so their re-applied
-// runtime-required taint must not be removed on that reading.
+// not land for a runtime-required NodeWright, disabled or not: in memory they still read complete,
+// so their re-applied runtime-required taint must not be removed on that reading.
 func (r *SkyhookReconciler) TrackReboots(ctx context.Context, clusterState *clusterState) (bool, []string, []string, error) {
 	clusterState.rebootCleanupPending = make(map[string][]string)
 
@@ -1817,11 +1827,12 @@ func rebootResetAlreadyApplied(node wrapper.SkyhookNode) bool {
 }
 
 // retaintAfterReboot re-applies the runtime-required taint to a rebooted node of an auto-tainting
-// NodeWright, once per node per pass, and reports whether the node carries it. A denial is
+// NodeWright, once per node per pass, and reports whether reboot handling can continue. A denial is
 // reported rather than returned: a returned error would end the pass for every NodeWright, on
 // every pass while the denial lasts.
 func (r *SkyhookReconciler) retaintAfterReboot(ctx context.Context, skyhook SkyhookNodes, node wrapper.SkyhookNode, retaintDenied map[string]bool) bool {
-	if !skyhook.GetSkyhook().Spec.RuntimeRequired || !skyhook.GetSkyhook().Spec.AutoTaintNewNodes {
+	nw := skyhook.GetSkyhook().NodeWright
+	if !nw.Spec.RuntimeRequired || !nw.Spec.AutoTaintNewNodes || releasedOnDeletion(nw) {
 		return true
 	}
 	nodeName := node.GetNode().Name
@@ -1890,12 +1901,19 @@ func (r *SkyhookReconciler) RunSkyhookPackages(ctx context.Context, clusterState
 	// Reconcile (before the pause/disable short-circuit) so paused and
 	// disabled Skyhooks get the same conditions as running ones.
 
-	changed := IntrospectSkyhook(skyhook, clusterState.skyhooks, r.opts.GetRuntimeRequiredTolerations(), logger)
+	changed, err := r.introspectSkyhook(ctx, clusterState, skyhook)
+	if err != nil {
+		return nil, err
+	}
 	if !changed && skyhook.IsComplete() {
 		return nil, nil
 	}
 
-	selectedNode := nodePicker.SelectNodes(skyhook)
+	launched, err := r.nodesWithUnfinishedJobs(ctx, skyhook.GetSkyhook())
+	if err != nil {
+		return nil, err
+	}
+	selectedNode := nodePicker.SelectNodes(skyhook, clusterState.skyhooks, launched)
 
 	for _, node := range selectedNode {
 		// Skip nodes that are waiting on higher-priority skyhooks
@@ -2140,6 +2158,18 @@ func (r *SkyhookReconciler) SaveNodesAndSkyhook(ctx context.Context, clusterStat
 	saved := false
 	errs := make([]error, 0)
 	logger := log.FromContext(ctx)
+
+	// Persist the reset before any upgrade markers. If this fails, nodes still expose the
+	// old versions on the next reconcile, so HandleVersionChange requests the reset again.
+	// Saving nodes first can consume that trigger while leaving ShouldStop persisted.
+	if skyhook.GetSkyhook().VersionChangeResetPending {
+		patch := client.MergeFrom(clusterState.tracker.GetOriginal(skyhook.GetSkyhook().NodeWright))
+		if err := r.Status().Patch(ctx, skyhook.GetSkyhook().NodeWright, patch); err != nil {
+			return false, []error{fmt.Errorf("persisting version-change batch reset: %w", err)}
+		}
+		skyhook.GetSkyhook().VersionChangeResetPending = false
+		saved = true
+	}
 
 	for _, node := range skyhook.GetNodes() {
 		if node.Changed() {
@@ -2404,7 +2434,6 @@ func HandleVersionChange(skyhook SkyhookNodes) ([]*v1alpha1.Package, error) {
 				skyhook.GetSkyhook().RemoveConfigUpdates(packageStatus.Name)
 				continue
 			} else if exists && _package.Version != packageStatus.Version {
-				versionChangeDetected = true
 				comparison := version.Compare(_package.Version, packageStatus.Version)
 				if comparison == -2 {
 					return nil, errors.New("error comparing package versions: invalid version string provided enabling webhooks validates versions before being applied")
@@ -2422,6 +2451,10 @@ func HandleVersionChange(skyhook SkyhookNodes) ([]*v1alpha1.Package, error) {
 					if err != nil {
 						return nil, fmt.Errorf("error updating node status: %w", err)
 					}
+					// Only a pass that records an upgrade counts as a version change. A node keeps its
+					// old entry until its upgrade Job completes, so later passes see it again; resetting
+					// on those would restart the batch sequence and the failure count every pass.
+					versionChangeDetected = true
 				} else {
 					// Downgrade: no-op. Webhook rejects downgrades of enabled=true packages
 					// unless the package is already fully uninstalled. For enabled=false
@@ -2438,14 +2471,20 @@ func HandleVersionChange(skyhook SkyhookNodes) ([]*v1alpha1.Package, error) {
 			// the package has been removed from spec.
 			skyhook.GetSkyhook().RemoveConfigUpdates(packageStatus.Name)
 
-			// set the node and skyhook status to in progress
-			node.SetStatus(v1alpha1.StatusInProgress)
+			// Only a node already InProgress stays InProgress. Batch selection counts every
+			// InProgress node as admitted and caps only the sticky rest, so promoting any other
+			// node would put it in the batch past the interruption budget. A picked node left
+			// Waiting stays in the batch through NodePriority; the rest wait for createNewBatch.
+			if node.Status() != v1alpha1.StatusInProgress {
+				node.SetStatus(v1alpha1.StatusWaiting)
+			}
 		}
 	}
 
 	// Auto-reset batch state when version changes are detected (if configured)
-	if versionChangeDetected {
+	if versionChangeDetected && skyhook.GetSkyhook().ShouldResetBatchStateOnCompletion(skyhook.GetDeploymentPolicy()) {
 		resetSkyhookBatchState(skyhook)
+		skyhook.GetSkyhook().VersionChangeResetPending = true
 	}
 
 	return toUninstall, nil
@@ -2475,6 +2514,10 @@ func generateSafeName(maxLen int, nameParts ...string) string {
 }
 
 func (r *SkyhookReconciler) UpsertNodeLabelsAnnotationsPackages(ctx context.Context, skyhook *wrapper.Skyhook, node *corev1.Node) error {
+	if !r.opts.NodeMetadataConfigMaps {
+		return nil
+	}
+
 	// No work to do if there is no labels or annotations for node
 	if len(node.Labels) == 0 && len(node.Annotations) == 0 {
 		return nil
@@ -2998,12 +3041,19 @@ func (r *SkyhookReconciler) HandleFinalizer(ctx context.Context, skyhook Skyhook
 
 			// Phase 3: All enabled packages uninstalled (or none exist). Cleanup.
 			errs := make([]error, 0)
+			nw := skyhook.GetSkyhook().NodeWright
+			var taintCandidates []corev1.ObjectReference
 
 			// zero out all the metrics related to this skyhook both skyhook and packages
 			zeroOutSkyhookMetrics(skyhook)
 
 			for _, node := range skyhook.GetNodes() {
-				patch := client.StrategicMergeFrom(node.GetNode().DeepCopy())
+				current := node.GetNode()
+				if nw.Spec.RuntimeRequired {
+					// A metadata patch can refresh the object with a replacement node's UID.
+					taintCandidates = append(taintCandidates, corev1.ObjectReference{Name: current.Name, UID: current.UID})
+				}
+				patch := client.StrategicMergeFrom(current.DeepCopy())
 
 				node.Uncordon()
 				node.CleanupSCRMetadata()
@@ -3016,6 +3066,16 @@ func (r *SkyhookReconciler) HandleFinalizer(ctx context.Context, skyhook Skyhook
 				err := r.Patch(ctx, node.GetNode(), patch)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("error patching node [%s] in finalizer: %w", node.GetNode().Name, err))
+				}
+			}
+
+			// The completion path only considers nodes some runtime-required NodeWright still
+			// selects, so a node this one leaves gated would otherwise stay NoSchedule for good.
+			// No cordon follows: runtimeRequiredCordonAfter hands off a node that completed.
+			taintsToRemove := r.opts.GetRuntimeRequiredTaints()
+			for _, node := range taintCandidates {
+				if err := r.removeRuntimeRequiredTaints(ctx, node.Name, node.UID, taintsToRemove, false, nw); err != nil {
+					errs = append(errs, fmt.Errorf("error removing runtime-required taints from node [%s] in finalizer: %w", node.Name, err))
 				}
 			}
 
@@ -3528,8 +3588,11 @@ func fudgeInterruptWithPriority(next []*v1alpha1.Package, configUpdates map[stri
 		}
 
 		for _, interrupt := range _interrupts {
+			// ret is a copy because mergeInterrupt edits it in place, and the interrupts come from
+			// the spec shared by every node in the pass: merging into one would leak this node's
+			// services into the next node's interrupt.
 			if ret == nil { // prime ret, base case
-				ret = interrupt
+				ret = interrupt.DeepCopy()
 				pack = _package
 			}
 
@@ -3542,7 +3605,7 @@ func fudgeInterruptWithPriority(next []*v1alpha1.Package, configUpdates map[stri
 			// check if interrupt is higher priority using the priority_order
 			// A lower priority value means a higher priority
 			if priorities[interrupt.Type] < priorities[ret.Type] {
-				ret = interrupt
+				ret = interrupt.DeepCopy()
 				pack = _package
 			} else if priorities[interrupt.Type] == priorities[ret.Type] {
 				mergeInterrupt(ret, interrupt)
@@ -3586,6 +3649,10 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 		return false, nil
 	}
 
+	if !r.opts.NodeMetadataConfigMaps {
+		return r.deleteNodeMetadataConfigMaps(ctx, skyhookName, list.Items)
+	}
+
 	existingCMs := make(map[string]corev1.ConfigMap)
 	for _, cm := range list.Items {
 		existingCMs[cm.Name] = cm
@@ -3599,7 +3666,9 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 	update := false
 	errs := make([]error, 0)
 	for k, v := range existingCMs {
-		if _, ok := shouldExist[k]; !ok {
+		// One already terminating (another controller's finalizer holds it) is not deleted again:
+		// the delete would succeed on every pass and cut each reconcile short.
+		if _, ok := shouldExist[k]; !ok && v.DeletionTimestamp.IsZero() {
 			update = true
 			err := r.Delete(ctx, &v)
 			if err != nil {
@@ -3642,6 +3711,73 @@ func (r *SkyhookReconciler) ValidateNodeConfigmaps(ctx context.Context, skyhookN
 	return update, utilerrors.NewAggregate(errs)
 }
 
+// deleteNodeMetadataConfigMaps deletes a NodeWright's per-node metadata ConfigMaps once they are
+// turned off, except any that an unfinished Job's pod template still names. Such a Job was built
+// while they were on, and a package pod mounts the volume without optional, so the next pod the Job
+// starts would sit in ContainerCreating until its deadline. They are deleted on a pass after it finishes.
+// A labelled ConfigMap the NodeWright does not control is left alone: it is not the operator's.
+func (r *SkyhookReconciler) deleteNodeMetadataConfigMaps(ctx context.Context, skyhookName string, configMaps []corev1.ConfigMap) (bool, error) {
+	nodewright, err := r.dal.GetSkyhook(ctx, skyhookName)
+	if err != nil {
+		return false, fmt.Errorf("getting nodewright %s for node metadata cleanup: %w", skyhookName, err)
+	}
+	// Already gone: garbage collection removes the ConfigMaps it controlled.
+	if nodewright == nil {
+		return false, nil
+	}
+
+	jobs, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{fmt.Sprintf("%s/name", v1alpha1.METADATA_PREFIX): skyhookName},
+	)
+	if err != nil {
+		return false, fmt.Errorf("listing jobs for nodewright %s: %w", skyhookName, err)
+	}
+	inUse := make(map[string]struct{})
+	if jobs != nil {
+		for i := range jobs.Items {
+			if jobFinished(&jobs.Items[i]) {
+				continue
+			}
+			for _, volume := range jobs.Items[i].Spec.Template.Spec.Volumes {
+				if volume.ConfigMap != nil {
+					inUse[volume.ConfigMap.Name] = struct{}{}
+				}
+			}
+		}
+	}
+
+	deleted := false
+	failed := make([]error, 0)
+	for i := range configMaps {
+		cm := &configMaps[i]
+		// One already terminating is skipped like a held one: deleting it again would succeed on
+		// every pass, and each success cuts the reconcile short for every NodeWright.
+		if _, ok := inUse[cm.Name]; ok || !metav1.IsControlledBy(cm, nodewright) || !cm.DeletionTimestamp.IsZero() {
+			continue
+		}
+		// The UID precondition binds the delete to the ConfigMap checked above: a same-name one
+		// created since the list was read is refused (Conflict) instead of deleted unchecked.
+		err := r.Delete(ctx, cm, client.Preconditions{UID: &cm.UID})
+		switch {
+		case err == nil:
+			deleted = true
+		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
+		default:
+			failed = append(failed, fmt.Errorf("deleting node metadata config map [%s]: %w", cm.Name, err))
+		}
+	}
+
+	// Logged rather than returned: an error ends the whole reconcile pass, so a ConfigMap that cannot
+	// be deleted would stall every NodeWright's rollout for a cleanup. The next pass retries.
+	if len(failed) > 0 {
+		log.FromContext(ctx).Error(failed[0], "could not delete node metadata ConfigMaps; retrying on the next pass",
+			"nodewright", skyhookName, "failed", len(failed))
+	}
+
+	return deleted, nil
+}
+
 // JobExists reports whether an unfinished stage Job for this package still runs on the node. A
 // finished Job does not count, so a stage re-runs after its retained Job is cleaned up.
 //
@@ -3671,12 +3807,75 @@ func (r *SkyhookReconciler) JobExists(ctx context.Context, nodeName, skyhookName
 	return false, nil
 }
 
+// nodesWithUnfinishedJobs returns the nodes on which the NodeWright has a Job still running for the
+// current version of one of its packages.
+func (r *SkyhookReconciler) nodesWithUnfinishedJobs(ctx context.Context, skyhook *wrapper.Skyhook) (map[string]bool, error) {
+	jobs, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{fmt.Sprintf("%s/name", v1alpha1.METADATA_PREFIX): skyhook.Name},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing jobs for nodewright %s: %w", skyhook.Name, err)
+	}
+	current := make(map[string]bool, len(skyhook.Spec.Packages))
+	for _, pkg := range skyhook.Spec.Packages {
+		current[fmt.Sprintf("%s-%s", pkg.Name, pkg.Version)] = true
+	}
+	launched := make(map[string]bool)
+	if jobs != nil {
+		for i := range jobs.Items {
+			if current[jobs.Items[i].Labels[fmt.Sprintf("%s/package", v1alpha1.METADATA_PREFIX)]] && !jobFinished(&jobs.Items[i]) {
+				launched[jobNodeName(&jobs.Items[i])] = true
+			}
+		}
+	}
+	return launched, nil
+}
+
+// listPackageJobs returns, by node, what the NodeWright's package Jobs say about their stages'
+// entries. Only Jobs this NodeWright controls count: one left by an earlier NodeWright of the same
+// name, or made by hand with its labels, says nothing about this one's packages.
+func (r *SkyhookReconciler) listPackageJobs(ctx context.Context, skyhook *wrapper.Skyhook) (packageJobs, error) {
+	list, err := r.dal.GetJobs(ctx,
+		client.InNamespace(r.opts.Namespace),
+		client.MatchingLabels{nameLabel: skyhook.Name},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing jobs for nodewright %s: %w", skyhook.Name, err)
+	}
+	jobs := packageJobs{}
+	if list == nil {
+		return jobs, nil
+	}
+	for i := range list.Items {
+		job := &list.Items[i]
+		if owner := metav1.GetControllerOfNoCopy(job); owner == nil || owner.UID != skyhook.UID {
+			continue
+		}
+		nodeName := jobNodeName(job)
+		pkg := job.Labels[fmt.Sprintf("%s/package", v1alpha1.METADATA_PREFIX)]
+		stage := v1alpha1.Stage(job.Labels[fmt.Sprintf("%s/stage", v1alpha1.METADATA_PREFIX)])
+		switch {
+		case jobProcessed(job) && hasJobCondition(job, batchv1.JobComplete):
+			jobs.add(nodeName, pkg, stage, jobSucceeded)
+		case jobProcessed(job) || failureTargetStale(job):
+			// A processed failure is already the node's erroring entry. A Job stuck at FailureTarget
+			// past the grace window is the unreachable-node case: it never goes terminal, so the
+			// failure the entry shows is its outcome. A fresh FailureTarget is still resolving and
+			// stays in flight until the Job controller records it.
+		default:
+			jobs.add(nodeName, pkg, stage, jobInFlight)
+		}
+	}
+	return jobs, nil
+}
+
 // handleExistingJob resolves an AlreadyExists on create against the deterministic Job name. It
 // never records in_progress (the create did not happen this pass): an unfinished Job that matches
 // is a benign race won by another pass; a timed-out Job whose entry sits erroring is
 // left in place to absorb the recreate; an unprocessed completion is left for JobReconcile; and a
 // stale-spec unfinished Job or a processed finished Job is foreground-deleted so the stage can
-// re-run next pass.
+// re-run next pass, unless the live Node shows this pass's view of the package is stale.
 func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1.Job, _package *v1alpha1.Package, skyhookNode wrapper.SkyhookNode, stage v1alpha1.Stage) error {
 	existing, err := r.dal.GetJob(ctx, want.Namespace, want.Name)
 	if err != nil {
@@ -3711,7 +3910,41 @@ func (r *SkyhookReconciler) handleExistingJob(ctx context.Context, want *batchv1
 		jobMatchesPackage(r.opts, _package, *existing, skyhookNode.GetSkyhook(), stage) {
 		return nil
 	}
+
+	// This pass's Node can predate the completion recorded when the Job was processed, and deleting
+	// on it would drop a Job whose stage is already done. Leave the call to a pass that sees the
+	// live entry.
+	stale, err := r.packageEntryStale(ctx, skyhookNode, _package.PackageRef)
+	if err != nil {
+		return err
+	}
+	if stale {
+		return nil
+	}
 	return deleteJobForeground(ctx, r.Client, existing, "finished job superseded by a recreate attempt")
+}
+
+// packageEntryStale reports whether the package's entry on the live Node differs from this pass's.
+func (r *SkyhookReconciler) packageEntryStale(ctx context.Context, skyhookNode wrapper.SkyhookNode, _package v1alpha1.PackageRef) (bool, error) {
+	node := &corev1.Node{}
+	if err := uncachedReader(r.uncached, r.Client).Get(ctx, types.NamespacedName{Name: skyhookNode.GetNode().Name}, node); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("error getting live node %s: %w", skyhookNode.GetNode().Name, err)
+	}
+	live, err := wrapper.NewSkyhookNodeOnly(node, skyhookNode.GetSkyhook().Name)
+	if err != nil {
+		return false, fmt.Errorf("error wrapping node %s: %w", node.Name, err)
+	}
+	want, wantFound := skyhookNode.PackageStatus(_package.GetUniqueName())
+	got, gotFound := live.PackageStatus(_package.GetUniqueName())
+	stale := wantFound != gotFound || (wantFound && (want.Stage != got.Stage || want.State != got.State))
+	if stale {
+		log.FromContext(ctx).Info("keeping finished job: this pass's package entry differs from the live node",
+			"node", node.Name, "package", _package.GetUniqueName(), "pass", want, "live", got)
+	}
+	return stale, nil
 }
 
 // entryErroringAtStage reports whether this package's node-state entry sits at (stage, erroring),
@@ -3922,7 +4155,10 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 			}
 
 			if jobFinished(job) {
-				if r.shouldDeleteFinishedJob(job, pkg, nodeState, skyhook) {
+				rerun, err := r.finishedJobNeedsDelete(ctx, job, pkg, node, nodeState, skyhook)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("error checking finished job %s: %w", job.Name, err))
+				} else if rerun {
 					if err := deleteJobForeground(ctx, r.Client, job, "finished job no longer recorded as done in node state"); err != nil {
 						errs = append(errs, fmt.Errorf("error deleting finished job %s: %w", job.Name, err))
 					} else {
@@ -3949,6 +4185,22 @@ func (r *SkyhookReconciler) ValidateRunningPackages(ctx context.Context, skyhook
 	}
 
 	return update, utilerrors.NewAggregate(errs)
+}
+
+// finishedJobNeedsDelete is shouldDeleteFinishedJob confirmed against the live Node. This pass's
+// Node can predate the outcome the Job controller recorded when it processed the Job, and deleting
+// on it would drop a Job whose stage is done. A later pass whose Node is still that old would then
+// read the erroring entry with no Job beside it as a failure, so leave the call to a pass that sees
+// the live entry, as handleExistingJob does.
+func (r *SkyhookReconciler) finishedJobNeedsDelete(ctx context.Context, job *batchv1.Job, pkg *PackageSkyhook, node wrapper.SkyhookNode, nodeState v1alpha1.NodeState, skyhook SkyhookNodes) (bool, error) {
+	if !r.shouldDeleteFinishedJob(job, pkg, nodeState, skyhook) {
+		return false, nil
+	}
+	stale, err := r.packageEntryStale(ctx, node, pkg.PackageRef)
+	if err != nil {
+		return false, err
+	}
+	return !stale, nil
 }
 
 // shouldDeleteFinishedJob is the rerun predicate: a state-recorded finished Job is deleted once
@@ -4170,7 +4422,7 @@ func (r *SkyhookReconciler) EnsureNodeIsReadyForInterrupt(ctx context.Context, s
 		displayPods := podNames
 		if len(podNames) > wrapper.ReadyConditionNodeListLimit {
 			logger := log.FromContext(ctx)
-			logger.Info("Event message truncated for non-interrupt pods", "node", skyhookNode.GetNode().Name, "nodewright", skyhookNode.GetSkyhook().Name, "pods", podNames)
+			logger.V(1).Info("Event message truncated for non-interrupt pods", "node", skyhookNode.GetNode().Name, "nodewright", skyhookNode.GetSkyhook().Name, "pods", podNames)
 			displayPods = podNames[:wrapper.ReadyConditionNodeListLimit]
 		}
 		// Condition and NodeWright-level event are managed once per reconcile pass by
@@ -4356,7 +4608,8 @@ func (r *SkyhookReconciler) ApplyPackage(ctx context.Context, logger logr.Logger
 // predates a reboot whose reset has not landed, so completion there is not a reading to act on.
 func (r *SkyhookReconciler) HandleRuntimeRequired(ctx context.Context, clusterState *clusterState, nodes *corev1.NodeList, keep []string) error {
 	node_to_skyhooks, skyhook_node_map := groupSkyhooksByNode(clusterState)
-	to_remove := slices.DeleteFunc(getRuntimeRequiredTaintCompleteNodes(node_to_skyhooks, skyhook_node_map), func(node *corev1.Node) bool {
+	gating := withoutReleased(node_to_skyhooks)
+	to_remove := slices.DeleteFunc(getRuntimeRequiredTaintCompleteNodes(gating, skyhook_node_map), func(node *corev1.Node) bool {
 		return slices.Contains(keep, node.Name)
 	})
 	// Remove every recognised runtime-required taint, not just the configured one: a node
@@ -4365,8 +4618,8 @@ func (r *SkyhookReconciler) HandleRuntimeRequired(ctx context.Context, clusterSt
 	taints_to_remove := r.opts.GetRuntimeRequiredTaints()
 	errs := make([]error, 0)
 	for _, node := range to_remove {
-		cordonAfter := runtimeRequiredCordonAfterEnabled(node_to_skyhooks[node.UID])
-		if err := r.removeRuntimeRequiredTaints(ctx, node.Name, taints_to_remove, cordonAfter); err != nil {
+		cordonAfter := runtimeRequiredCordonAfterEnabled(gating[node.UID])
+		if err := r.removeRuntimeRequiredTaints(ctx, node.Name, node.UID, taints_to_remove, cordonAfter, nil); err != nil {
 			errs = append(errs, fmt.Errorf("removing runtime-required taints from node %s: %w", node.Name, err))
 		}
 	}
@@ -4405,11 +4658,14 @@ func (r *SkyhookReconciler) removeStaleRuntimeRequiredCordonAnnotation(ctx conte
 }
 
 // removeRuntimeRequiredTaints re-reads and recomputes the mutation inside each conflict
-// retry. The eligibility decision comes from a whole-cluster snapshot whose Node copy may
-// already be stale, so patching that copy under an optimistic lock would repeatedly conflict
-// instead of preserving concurrent taints and converging during this reconcile pass.
-func (r *SkyhookReconciler) removeRuntimeRequiredTaints(ctx context.Context, nodeName string, taintsToRemove []corev1.Taint, cordonAfter bool) error {
+// retry to preserve concurrent taint changes. During deletion, the finalizer checks the
+// current labels and selectors before every write because a new match can make the taint necessary.
+func (r *SkyhookReconciler) removeRuntimeRequiredTaints(ctx context.Context, nodeName string, nodeUID types.UID, taintsToRemove []corev1.Taint, cordonAfter bool, deleting *v1alpha1.NodeWright) error {
 	attempt := 0
+	if deleting != nil {
+		// Deletion uses the live node even on the first attempt.
+		attempt = 1
+	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		node, err := readForPatch(ctx, func() (*corev1.Node, error) { return r.dal.GetNode(ctx, nodeName) },
 			r.uncached, types.NamespacedName{Name: nodeName}, attempt)
@@ -4417,7 +4673,7 @@ func (r *SkyhookReconciler) removeRuntimeRequiredTaints(ctx context.Context, nod
 		if err != nil {
 			return fmt.Errorf("re-reading node before patching: %w", err)
 		}
-		if node == nil {
+		if node == nil || node.UID != nodeUID {
 			return nil
 		}
 
@@ -4432,6 +4688,11 @@ func (r *SkyhookReconciler) removeRuntimeRequiredTaints(ctx context.Context, nod
 		}
 		if !changed {
 			return nil
+		}
+		if deleting != nil {
+			if allowed, err := r.canRemoveRuntimeRequiredTaintsOnDeletion(ctx, node, deleting); err != nil || !allowed {
+				return err
+			}
 		}
 
 		// Apply the persistent cordon in the same write that removes the taint so the
@@ -4482,6 +4743,50 @@ func groupSkyhooksByNode(clusterState *clusterState) (map[types.UID][]SkyhookNod
 	return node_to_skyhooks, nodes
 }
 
+// releasedOnDeletion reports whether a NodeWright being deleted has already released the
+// finalizer. Its cleanup has run and it will never complete, so it no longer gates its nodes,
+// although another controller's finalizer can keep it listed for a while.
+func releasedOnDeletion(nw *v1alpha1.NodeWright) bool {
+	return !nw.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(nw, SkyhookFinalizer)
+}
+
+func (r *SkyhookReconciler) canRemoveRuntimeRequiredTaintsOnDeletion(ctx context.Context, node *corev1.Node, deleting *v1alpha1.NodeWright) (bool, error) {
+	var nodeWrights v1alpha1.NodeWrightList
+	if err := uncachedReader(r.uncached, r.Client).List(ctx, &nodeWrights); err != nil {
+		return false, fmt.Errorf("listing current NodeWrights: %w", err)
+	}
+	nodeLabels := labels.Set(node.Labels)
+	for i := range nodeWrights.Items {
+		other := &nodeWrights.Items[i]
+		if !other.Spec.RuntimeRequired || releasedOnDeletion(other) || (other.Name == deleting.Name && other.UID == deleting.UID) {
+			continue
+		}
+		selector, err := metav1.LabelSelectorAsSelector(&other.Spec.NodeSelector)
+		if err != nil {
+			return false, fmt.Errorf("reading node selector for NodeWright %s: %w", other.Name, err)
+		}
+		if selector.Matches(nodeLabels) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// withoutReleased leaves the NodeWrights released on deletion out of each node's list, and drops a
+// node only they still select, so it reads as one no runtime-required NodeWright selects.
+func withoutReleased(node_to_skyhooks map[types.UID][]SkyhookNodes) map[types.UID][]SkyhookNodes {
+	gating := make(map[types.UID][]SkyhookNodes, len(node_to_skyhooks))
+	for node_uid, skyhooks := range node_to_skyhooks {
+		live := slices.DeleteFunc(slices.Clone(skyhooks), func(skyhook SkyhookNodes) bool {
+			return releasedOnDeletion(skyhook.GetSkyhook().NodeWright)
+		})
+		if len(live) > 0 {
+			gating[node_uid] = live
+		}
+	}
+	return gating
+}
+
 // Get the nodes to remove runtime required taint from node that all skyhooks targeting that node have completed
 // Note: This checks per-node completion, not skyhook-level completion. A node's taint is removed when all
 // runtime-required skyhooks are complete ON THAT SPECIFIC NODE, regardless of other nodes' completion status.
@@ -4503,6 +4808,132 @@ func getRuntimeRequiredTaintCompleteNodes(node_to_skyhooks map[types.UID][]Skyho
 		}
 	}
 	return to_remove
+}
+
+// nodeStatusPrecedence orders the Statuses a node can read from the NodeWrights that select it.
+// Unless every one is complete, the node takes the first of these that any of them reports:
+// statuses that need someone to act come first, then work in flight, then work that is held.
+var nodeStatusPrecedence = []v1alpha1.Status{
+	v1alpha1.StatusErroring,
+	v1alpha1.StatusBlocked,
+	v1alpha1.StatusInProgress,
+	v1alpha1.StatusPaused,
+	v1alpha1.StatusWaiting,
+}
+
+// aggregateNodeStatus is a node's Status across the Statuses of the NodeWrights that count on it.
+// It reports false when none counts, and the node then carries no status label.
+func aggregateNodeStatus(statuses []v1alpha1.Status) (v1alpha1.Status, bool) {
+	if len(statuses) == 0 {
+		return "", false
+	}
+	if !slices.ContainsFunc(statuses, func(status v1alpha1.Status) bool { return status != v1alpha1.StatusComplete }) {
+		return v1alpha1.StatusComplete, true
+	}
+	for _, status := range nodeStatusPrecedence {
+		if slices.Contains(statuses, status) {
+			return status, true
+		}
+	}
+	return v1alpha1.StatusUnknown, true
+}
+
+// countedNodeStatuses collects, per node name, the Status of every NodeWright that selects the
+// node. A disabled NodeWright does no work, so it neither holds a node back nor counts toward it.
+func countedNodeStatuses(clusterState *clusterState) map[string][]v1alpha1.Status {
+	statuses := make(map[string][]v1alpha1.Status)
+	for _, skyhook := range clusterState.skyhooks {
+		if skyhook.IsDisabled() {
+			continue
+		}
+		for _, node := range skyhook.GetNodes() {
+			name := node.GetNode().Name
+			statuses[name] = append(statuses[name], node.Status())
+		}
+	}
+	return statuses
+}
+
+// setNodeStatusLabels sets node's status label to status, or removes it when no NodeWright counts
+// on the node, and marks the node bootstrapped the first time status is complete. It reports
+// whether it changed anything. The bootstrapped label and its timestamp are never removed or
+// rewritten, so later work on the node does not make it look new.
+func setNodeStatusLabels(node *corev1.Node, status v1alpha1.Status, counted bool, now time.Time) bool {
+	if !counted {
+		if _, labeled := node.Labels[v1alpha1.NodeStatusLabel]; !labeled {
+			return false
+		}
+		delete(node.Labels, v1alpha1.NodeStatusLabel)
+		return true
+	}
+
+	changed := false
+	if node.Labels == nil {
+		node.Labels = make(map[string]string)
+	}
+	if node.Labels[v1alpha1.NodeStatusLabel] != string(status) {
+		node.Labels[v1alpha1.NodeStatusLabel] = string(status)
+		changed = true
+	}
+	if _, bootstrapped := node.Labels[v1alpha1.BootstrappedLabel]; status == v1alpha1.StatusComplete && !bootstrapped {
+		node.Labels[v1alpha1.BootstrappedLabel] = annotationTrueValue
+		if _, stamped := node.Annotations[v1alpha1.BootstrappedAtAnnotation]; !stamped {
+			if node.Annotations == nil {
+				node.Annotations = make(map[string]string)
+			}
+			node.Annotations[v1alpha1.BootstrappedAtAnnotation] = now.UTC().Format(time.RFC3339)
+		}
+		changed = true
+	}
+	return changed
+}
+
+// HandleNodeStatusLabels publishes each node's Status across the NodeWrights that select it, and
+// marks a node bootstrapped the first time that Status is complete. Nodes named in keep are left
+// as they are: their in-memory state predates a reboot whose reset has not landed.
+func (r *SkyhookReconciler) HandleNodeStatusLabels(ctx context.Context, clusterState *clusterState, nodes *corev1.NodeList, keep []string) error {
+	if nodes == nil {
+		return nil
+	}
+	statuses := countedNodeStatuses(clusterState)
+	now := r.now()
+	errs := make([]error, 0)
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		if slices.Contains(keep, node.Name) {
+			continue
+		}
+		status, counted := aggregateNodeStatus(statuses[node.Name])
+		// Probe on copies of the maps alone: almost every node is already current, and the
+		// fresh read and patch below are only worth paying for one that is not.
+		probe := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(node.Labels), Annotations: maps.Clone(node.Annotations)}}
+		if !setNodeStatusLabels(probe, status, counted, now) {
+			continue
+		}
+		uid := node.UID
+		err := patchNodeState(ctx, r.dal, r.uncached, r.Client, node.Name, func(fresh *corev1.Node) (bool, error) {
+			// The fresh read goes by name, and a node that joined under it since the pass listed the
+			// nodes would otherwise get a status, and a bootstrapped marker, worked out for another.
+			if fresh.UID != uid {
+				return false, nil
+			}
+			return setNodeStatusLabels(fresh, status, counted, now), nil
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("setting status labels on node %s: %w", node.Name, err))
+		}
+	}
+	return utilerrors.NewAggregate(errs)
+}
+
+// removeNodeStatusLabels takes the status label off every node, for a cluster with no NodeWright
+// left: the nodes the last one selected still carry it.
+func (r *SkyhookReconciler) removeNodeStatusLabels(ctx context.Context) error {
+	nodes, err := r.dal.GetNodes(ctx)
+	if err != nil {
+		return fmt.Errorf("getting nodes to remove their status label: %w", err)
+	}
+	return r.HandleNodeStatusLabels(ctx, &clusterState{}, nodes, nil)
 }
 
 // autoTaintNewNodes auto-taints new nodes, reporting whether it tainted any and whether it left
@@ -4545,22 +4976,23 @@ func (r *SkyhookReconciler) HandleAutoTaint(ctx context.Context, clusterState *c
 			r.recorder.Eventf(node, nil, corev1.EventTypeWarning, EventsReasonAutoTaint, "TaintFailed",
 				"could not apply the runtime-required taint to node [%s], left out of reconciliation until it lands: %v", node.Name, err)
 		}
+		if added {
+			nodewrightReconcileAutoTaints.Inc()
+		}
 		changed = changed || added
 	}
 	return changed, untainted, utilerrors.NewAggregate(errs)
 }
 
 // addRuntimeRequiredTaint applies the runtime-required taint to a node that carries no
-// recognised one, optionally marking the node as auto-tainted. It goes through patchNodeState,
-// which re-reads inside each conflict retry: spec.taints is an atomic list, so a patch built from
-// the pass's snapshot replaces the whole list, dropping taints other controllers added since and
-// restoring ones they removed.
+// recognised one, optionally marking the node as auto-tainted, and reports whether its patch
+// landed. It re-reads the node inside each conflict retry: spec.taints is an atomic list, so a
+// patch built from the pass's snapshot replaces the whole list, dropping taints other controllers
+// added since and restoring ones they removed.
 func (r *SkyhookReconciler) addRuntimeRequiredTaint(ctx context.Context, nodeName string, markAutoTainted bool) (bool, error) {
 	taint := r.opts.GetRuntimeRequiredTaint()
-	added := false
-	err := patchNodeState(ctx, r.dal, r.uncached, r.Client, nodeName, func(node *corev1.Node) (bool, error) {
-		added = !hasAnyTaint(node, r.opts.GetRuntimeRequiredTaints())
-		if !added {
+	added, err := patchNodeStateFrom(ctx, r.dal, r.uncached, r.Client, nodeName, 0, func(node *corev1.Node) (bool, error) {
+		if hasAnyTaint(node, r.opts.GetRuntimeRequiredTaints()) {
 			return false, nil
 		}
 		node.Spec.Taints = append(node.Spec.Taints, taint)

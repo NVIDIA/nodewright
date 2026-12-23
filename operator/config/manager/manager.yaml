@@ -120,6 +120,11 @@ spec:
           # closed rather than erroring at startup.
           - name: WEBHOOK_SERVICE_NAME
             value: nodewright-webhook-service
+          # The Secret the operator stores its serving cert in.
+          # config/default/kustomization.yaml copies this value into the Role's
+          # Secret resourceNames, so renaming it here renames both.
+          - name: WEBHOOK_SECRET_NAME
+            value: webhook-cert
           - name: NAMESPACE
             value: nodewright-operator-system
           - name: IMAGE_PULL_SECRET
@@ -154,6 +159,11 @@ spec:
             value: "1h"
           - name: JOB_BACKOFF_LIMIT
             value: "3"
+          # "true" keeps a <nodewright>-<node>-metadata ConfigMap per node and mounts
+          # it into package pods at /skyhook-package/node-metadata. "false" writes
+          # and mounts none, and deletes the ones an earlier operator wrote.
+          - name: NODE_METADATA_CONFIGMAPS
+            value: "false"
           # MIGRATION-SHIM: keep the deprecated skyhook_* metric series exported
           # alongside nodewright_* so existing dashboards and alerts survive the
           # rename. "false" exports only nodewright_*. Remove with the legacy group
@@ -162,8 +172,6 @@ spec:
             value: "true"
           - name: RUNTIME_REQUIRED_TAINT
             value: nodewright.nvidia.com=runtime-required:NoSchedule
-          - name: PAUSE_IMAGE
-            value: registry.k8s.io/pause:3.10
           - name: AGENT_IMAGE
             value: ghcr.io/nvidia/nodewright/agent:latest
         image: controller:latest

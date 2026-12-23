@@ -31,7 +31,7 @@ next invocation compares the pending boot ID with the current value. A changed
 boot ID promotes the pending marker to complete and allows post-interrupt work;
 an unchanged boot ID removes the stale marker and retries the restart.
 
-When the shutdown terminates the `reboot` command first, the agent keeps the pending marker and exits successfully, and the container is not restarted. When the shutdown kills the agent first, the container dies mid-run, whatever the agent exits with. Like any failed attempt, that shows on the package's state but does not mark the node `erroring`: the interrupt Job restarts the container in place, and once the node returns that invocation completes the stage or retries the restart. The node is marked `erroring` only when the Job fails: at the stage timeout, or, for every interrupt except a reboot, when it fails again after `JOB_BACKOFF_LIMIT` restarts. A reboot's restarts are never counted, so a failing reboot is bounded only by the stage timeout. See [A failing interrupt](../user-guide/custom-resource.md#a-failing-interrupt) for how long that takes, how to spot one, and how to end it sooner.
+When the shutdown terminates the `reboot` command first, the agent keeps the pending marker and exits successfully, and the container is not restarted. When the shutdown kills the agent first, the container dies mid-run, whatever the agent exits with. The kubelet's first report after the node returns describes that container as terminated with a nonzero exit (for example 255, reason `Unknown`) for a few seconds, until it has recreated the pod's sandbox and rerun the container. NodeWright does not read that report as a failure when the pod's `PodReadyToStartContainers` condition changed after the container finished, because the sandbox was lost and replaced since: the package's state stays `in_progress` through the reboot. A kubelet older than 1.29 does not report that condition by default, and there the package's state shows `erroring` for those seconds. A real failure keeps its sandbox, so the condition predates the container and the failure is read as usual. Like any failed attempt, that shows on the package's state but does not mark the node `erroring`: the interrupt Job restarts the container in place, and once the node returns that invocation completes the stage or retries the restart. The node is marked `erroring` only when the Job fails: at the stage timeout, or, for every interrupt except a reboot, when it fails again after `JOB_BACKOFF_LIMIT` restarts. A reboot's restarts are never counted, so a failing reboot is bounded only by the stage timeout. See [A failing interrupt](../user-guide/custom-resource.md#a-failing-interrupt) for how long that takes, how to spot one, and how to end it sooner.
 
 ### For packages WITHOUT interrupts:
 
@@ -230,15 +230,15 @@ package, and these follow from that:
   `driver` package (`interrupt: reboot`) and a `tuning` package (no interrupt)
   on a first apply, the held node reads `in_progress`. A `serial` NodeWright
   stops at the held package instead, so nothing else is dispatched during the
-  hold. On a version bump,
-  `HandleVersionChange` sets every changed node to `in_progress` before the
-  barrier runs, so a held node reads `in_progress` there as well. The
+  hold. On a version bump, `HandleVersionChange` keeps a node that is already
+  `in_progress` there and sets every other changed node to `waiting`, so batch
+  selection admits them within the interruption budget. The
   NodeWright's `Ready` condition follows the roll-up of all its nodes, which
   reports `in_progress` (reason `Progressing`) whenever any node is in progress.
   So `Ready` reads `Waiting` (for example `0/3 nodes complete, 3 waiting (...)`)
-  only while every node is still waiting, which is the case only for a first
-  apply where nothing has been dispatched on any node. A hold is therefore not
-  identifiable from node status or `Ready`. Check the Warning
+  only while every node is waiting and nothing has been dispatched on any of
+  them. A first apply and a version bump can both get there. A hold is
+  therefore not identifiable from node status or `Ready`. Check the Warning
   event on the Node, which is emitted while the barrier holds the node and does
   not depend on any condition, and the `Blocked` condition with reason
   `NonInterruptPodsRunning`. That condition has two limits:

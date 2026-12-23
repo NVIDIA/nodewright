@@ -2,7 +2,7 @@
 
 > **STATUS: DRAFT.** This guide describes the in-progress `skyhook.nvidia.com` -> `nodewright.nvidia.com`
 > API rename. It is written against the mirror-based upgrade flow. The rename ships in operator v0.18.0
-> and the legacy group is removed in **v0.22.0**; treat those two as firm, since the deprecation windows
+> and the legacy group is removed in **v0.23.0**; treat those two as firm, since the deprecation windows
 > below are the deadline users plan against.
 >
 > **BREAKING CHANGE.** The primary CRD moves group and Kind: `skyhook.nvidia.com/v1alpha1 Skyhook` ->
@@ -15,10 +15,10 @@
 > that pre-creates a `NodeWright`/`DeploymentPolicy` for each legacy object, new-group admission webhooks,
 > legacy deprecation warnings, the primary reconciler reconciling `NodeWright`, the on-node
 > annotation/label/condition **copy** to the `nodewright.nvidia.com/*` prefix on upgrade (so packages are
-> **not** re-run), the deferred rollback-safe cleanup of the legacy-labeled package pods and per-node
-> ConfigMaps (gated by `LEGACY_CLEANUP_DELAY`), the runtime migration hold that waits while any legacy
+> **not** re-run), the deferred rollback-safe cleanup of the legacy-labeled package pods and ConfigMap
+> labels (gated by `LEGACY_CLEANUP_DELAY`), the runtime migration hold that waits while any legacy
 > `Skyhook` is non-complete, the renamed CLI plugin (binary `kubectl-nodewright`), and the Helm chart shipping both groups'
-> CRDs and RBAC. **Not yet available** (planned for v0.22.0, do not rely on it today): the
+> CRDs and RBAC. **Not yet available** (planned for v0.23.0, do not rely on it today): the
 > chart's pre-upgrade safety hook that refuses to drop the legacy CRD while legacy objects remain. Sections
 > below flag this inline.
 
@@ -78,6 +78,13 @@ package stages. It does this **additively**: the legacy `skyhook.nvidia.com/*` c
 package pods, and the legacy ConfigMap labels are **kept** so a rollback stays possible, and are pruned
 later, not on upgrade (see [Rollback window](#rollback-window-legacy_cleanup_delay)).
 
+The per-node ConfigMaps themselves are the exception. With node metadata off, the default (see
+[Side-loading](../architecture/lifecycle.md#side-loading-what-a-script-can-actually-see)), the operator
+deletes each adopted one a reconcile or two after the upgrade, whatever `LEGACY_CLEANUP_DELAY` is. Set
+`NODE_METADATA_CONFIGMAPS=true` (chart: `controllerManager.manager.env.nodeMetadataConfigMaps`) to keep
+them. A rollback still works without them: the pre-rename operator writes each one again before it starts
+a pod that mounts it.
+
 Checking migration status: a `Skyhook` is migrated when a `NodeWright` of the same name with the
 `nodewright.nvidia.com/mirrored-from` stamp exists:
 
@@ -123,7 +130,7 @@ If you keep CRDs in a separate Argo Application: during the transition it should
 operator Helm chart ships both groups' CRDs and RBAC, so an operator upgrade installs the
 `nodewright.nvidia.com` CRDs for you. Do not remove the `skyhook.nvidia.com` CRD until every `Skyhook` is
 migrated and deleted (removing the CRD cascade-deletes any remaining `Skyhook`s). See
-[Removal](#removal-operator-v0220).
+[Removal](#removal-operator-v0230).
 
 ---
 
@@ -292,7 +299,9 @@ stays recoverable even after migration completes.
 
 The legacy copies (and the old package pods, and the legacy ConfigMap labels) are pruned only once
 `LEGACY_CLEANUP_DELAY` has elapsed since the Skyhook was adopted, tracked by a
-`nodewright.nvidia.com/legacy-migrated-at` timestamp on the `NodeWright`. The delay defaults to **24h**
+`nodewright.nvidia.com/legacy-migrated-at` timestamp on the `NodeWright`. With node metadata off, the
+per-node ConfigMaps are not kept for this window; see
+[What the operator does automatically](#what-the-operator-does-automatically). The delay defaults to **24h**
 (`controllerManager.manager.env.legacyCleanupDelay` in the chart). Set it to `0` to prune immediately (no
 rollback window), or longer to keep the door open longer. Pruning is the **point of no return**: after it
 runs, rolling back to the pre-rename operator would re-apply every package from scratch.
@@ -310,11 +319,11 @@ are never rewritten. Its default did move in the rename, from
 `skyhook.nvidia.com=runtime-required:NoSchedule` to `nodewright.nvidia.com=runtime-required:NoSchedule`.
 The operator applies only the configured key, but tolerates and removes **both** for the deprecation
 window, so nodes stamped with the legacy key by an autoscaler or node template are not stranded
-unschedulable. Update your provisioning config before operator v0.22.0; see
+unschedulable. Update your provisioning config before operator v0.23.0; see
 [runtime_required.md](../user-guide/runtime-required.md#taint-key-rename-skyhooknvidiacom---nodewrightnvidiacom).
 
 This is transition-only behavior and is removed together with the `skyhook.nvidia.com` group in
-operator v0.22.0.
+operator v0.23.0.
 
 ## Install namespace (`skyhook` -> `nodewright`)
 
@@ -371,13 +380,13 @@ skyhook_node_status_count{skyhook_name="my-nodewright", status="complete"}
 nodewright_node_status_count{nodewright_name="my-nodewright", status="complete"}
 ```
 
-The legacy series are removed in **v0.22.0** along with the legacy API group, so update dashboards and
+The legacy series are removed in **v0.23.0** along with the legacy API group, so update dashboards and
 alerts before then. `skyhook_*` help text in `/metrics` names its replacement and the removal release, so
 `curl`ing the operator's metrics endpoint tells you what each one becomes.
 
 Dual-publishing roughly doubles the exported series count. Once your dashboards and alerts are migrated,
 set `PUBLISH_LEGACY_METRICS=false` (chart: `controllerManager.manager.env.publishLegacyMetrics`) to drop
-the deprecated half early rather than waiting for v0.22.0. The full metric reference and the opt-out are in
+the deprecated half early rather than waiting for v0.23.0. The full metric reference and the opt-out are in
 [docs/observability/metrics.md](../observability/metrics.md).
 
 ## Downstream consumers (e.g. aicr)
@@ -405,16 +414,17 @@ These land as a **companion PR in the consumer repo**, timed with (or shortly af
 - Legacy `Skyhook`/`DeploymentPolicy` writes emit the deprecation warning.
 
 <a id="removal-operator-v0210"></a>
+<a id="removal-operator-v0220"></a>
 
-## Removal (operator v0.22.0)
+## Removal (operator v0.23.0)
 
-The legacy `skyhook.nvidia.com` group is kept for a four-minor-release migration window and is removed in
-**operator v0.22.0**. The rename ships in v0.18.0, so the window spans v0.18.x, v0.19.x, v0.20.x and v0.21.x.
+The legacy `skyhook.nvidia.com` group is kept for a five-minor-release migration window and is removed in
+**operator v0.23.0**. The rename ships in v0.18.0, so the window spans v0.18.x, v0.19.x, v0.20.x, v0.21.x and v0.22.x.
 
 This is the single date every transition-only behavior keys off: the legacy API group, the per-node
 metadata prune, the legacy runtime-required taint key (see
 [runtime_required.md](../user-guide/runtime-required.md#deprecation-window)), and the legacy `skyhook_*` metric names
-(see [Metrics](#metrics) below) all end together in v0.22.0. In the
+(see [Metrics](#metrics) below) all end together in v0.23.0. In the
 removal release:
 
 - The legacy admission webhook flips from warning to **denying** writes.
@@ -422,7 +432,7 @@ removal release:
 - The legacy CRDs are removed from the chart/manifests, sequenced behind a preflight that refuses removal
   while any legacy objects remain (the Helm/Argo pre-upgrade hook, planned above).
 - Removing the `skyhook.nvidia.com` CRD cascade-deletes any remaining `Skyhook`s, so **migrate before
-  operator v0.22.0**.
+  operator v0.23.0**.
 
 ## FAQ
 
@@ -455,7 +465,7 @@ the two releases name the webhook Service and configurations differently. That i
 rolled away notices that the webhook configurations now dial a Service it does not serve, releases the
 webhook bootstrap lease so the pod being rolled back to can take over, and the serving certificate it
 minted already carries a SAN for the pre-rename Service name. Expect the rollout to take up to about
-ninety seconds longer than a normal one while that handover happens.
+ninety seconds longer than a normal one while that handover happens. The certificate covers only the default pre-rename Service name: if the release you roll back to used a custom `webhook.serviceName`, admission fails with an x509 error until you delete the certificate so the operator mints a new one (`kubectl -n <namespace> delete secret webhook-cert`).
 
 **Rolling back from an operator that predates that handover** wedges with no Ready operator pod
 ([#469](https://github.com/NVIDIA/nodewright/issues/469)). Clear it by hand:
@@ -464,4 +474,28 @@ ninety seconds longer than a normal one while that handover happens.
 kubectl -n <namespace> delete deploy <fullname>-controller-manager
 kubectl -n <namespace> delete secret webhook-cert
 helm rollback <release> <revision> -n <namespace> --wait
+```
+
+**Upgrading from operator v0.7.x to a release before v0.16.1 hangs with no Ready operator pod**, and writes to the CR fail with `x509: certificate signed by unknown authority`. Those releases predate the webhook bootstrap lease ([ADR-002](../designs/002-webhook-bootstrap-lease.md)), so an old pod holding the reconcile lease keeps the new pod from issuing the webhook certificate. Avoid it by upgrading from v0.7.x straight to v0.16.1 or later, which does not hit this.
+
+To recover an install that is already stuck, scale the operator Deployment to zero, then back up. Deleting only the old-version pods does not work: the rollout keeps the old ReplicaSet at full size until a new pod is Ready, so it recreates them and they take the lease again. With no operator pod running nothing renews the lease, and scaling back up starts only new-version pods. A v0.7.x install is almost certainly in the `skyhook` namespace.
+
+```bash
+kubectl -n <namespace> scale deploy/<fullname>-controller-manager --replicas=0
+kubectl -n <namespace> wait --for=delete pod -l app=<fullname>-controller-manager --timeout=2m
+```
+
+Go on only once the `wait` succeeds. If it times out or fails, list what is left with `kubectl -n <namespace> get pods -l app=<fullname>-controller-manager` and resolve those pods first: scaling back up while an old pod still runs leaves the rollout stuck.
+
+```bash
+# optional, to skip waiting for the lease to expire:
+kubectl -n <namespace> delete lease 3c22c1ae.nvidia.com
+# restore the release's replica count (chart default 2), or re-run the helm upgrade:
+kubectl -n <namespace> scale deploy/<fullname>-controller-manager --replicas=2
+
+# Verify recovery:
+kubectl -n <namespace> rollout status deploy/<fullname>-controller-manager
+kubectl -n <namespace> get secret webhook-cert
+kubectl get mutatingwebhookconfiguration skyhook-operator-mutating-webhook \
+  -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | wc -c   # must be > 0
 ```

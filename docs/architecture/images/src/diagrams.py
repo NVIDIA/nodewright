@@ -185,7 +185,7 @@ def stage_pod():
         y += bh + 26
     p.append(f'<line x1="{bx}" y1="{y - 12}" x2="{bx + bw}" y2="{y - 12}" '
              f'stroke="{STROKE}" stroke-width="1" stroke-dasharray="4 4"/>')
-    p.append(box(bx, y, bw, 46, "pause", "dashed", None, fs=14))
+    p.append(box(bx, y, bw, 46, "done", "dashed", None, fs=14))
     p.append(sub(px + 30, y + 28, "4", 15, MUTE))
     p.append(sub(px + 20, py + ph - 18, "initContainers 1→3 run in order · "
                                         "a failure halts the pod and the stage retries", 12, MUTE))
@@ -205,7 +205,7 @@ def stage_pod():
     p.append(box(qx + 40, iy, 452, bh, "interrupt", "solid", "agent runs the interrupt", fs=15))
     p.append(sub(qx + 22, iy + bh / 2 + 5, "2", 15, GREEN_LIT))
     iy += bh + 16
-    p.append(box(qx + 40, iy, 452, 40, "pause", "dashed", None, fs=14))
+    p.append(box(qx + 40, iy, 452, 40, "done", "dashed", None, fs=14))
     p.append(sub(qx + 22, iy + 25, "3", 15, MUTE))
 
     # pairing list — outside the interrupt pod box, it describes every stage
@@ -278,8 +278,8 @@ def job_nesting():
     mounts = [
         ("hostPath  /", "→ /root   (HostToContainer propagation)",
          "the node's real filesystem"),
-        ("ConfigMap  &lt;nw&gt;-&lt;node&gt;-metadata", "→ /skyhook-package/node-metadata",
-         "annotations.json · labels.json · packages.json"),
+        ("ConfigMap  &lt;nw&gt;-&lt;node&gt;-metadata  (opt-in)", "→ /skyhook-package/node-metadata",
+         "off by default · annotations.json · labels.json · packages.json"),
         ("ConfigMap  &lt;nw&gt;-&lt;pkg&gt;-&lt;ver&gt;", "→ /skyhook-package/configmaps/&lt;key&gt;",
          "one subPath mount per key — overlays, never replaces"),
     ]
@@ -299,7 +299,7 @@ def job_nesting():
     p.append(f'<line x1="48" y1="{divy}" x2="{W-48}" y2="{divy}" stroke="{STROKE}" stroke-width="1"/>')
     p.append(sub(48, divy + 26, "WHAT THE SCRIPTS RUN AGAINST", 12, GREEN_LIT))
     bw2, by = 380, divy + 42
-    steps = [("/skyhook-package/*", "image content + both configMaps", "neutral"),
+    steps = [("/skyhook-package/*", "image content + the configMaps", "neutral"),
              ("/var/lib/skyhook/&lt;nw&gt;/&lt;pkg&gt;-&lt;ver&gt;", "copied onto the host by init", "solid"),
              ("skyhook_dir/*.sh", "agent chroots to /root and runs", "outline")]
     for i, (lab, note, kind) in enumerate(steps):
@@ -309,7 +309,7 @@ def job_nesting():
             p.append(stub(x - 40 + 4, by + 36, x - 2, by + 36, muted=False))
 
     p.append(sub(48, H - 28, "The scripts never read the ConfigMaps through the API — by the time they run, "
-                             "both are ordinary files on the host under the copy directory.", 13))
+                             "they are ordinary files on the host under the copy directory.", 13))
     p.append("</svg>")
     (OUT / "job-nesting.svg").write_text(chr(10).join(p))
 
