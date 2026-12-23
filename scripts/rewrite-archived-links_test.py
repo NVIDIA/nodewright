@@ -192,6 +192,96 @@ class RewriteTest(unittest.TestCase):
             "open " + BT + "\n\n[scr](" + blob("examples/simple/scr.yaml") + ") " + BT + "\n",
         )
 
+    # Link titles.
+
+    def test_single_quoted_title_is_kept(self):
+        self.assertRewritten(
+            "[scr](../examples/simple/scr.yaml 'Example')\n",
+            f"[scr]({blob('examples/simple/scr.yaml')} 'Example')\n",
+        )
+
+    def test_parenthesized_title_is_kept(self):
+        self.assertRewritten(
+            "[scr](../examples/simple/scr.yaml (Example title))\n",
+            f"[scr]({blob('examples/simple/scr.yaml')} (Example title))\n",
+        )
+
+    def test_angle_bracket_destination_with_single_quoted_title_is_rewritten(self):
+        self.assertRewritten(
+            "[scr](<../examples/simple/scr.yaml> 'Example')\n",
+            f"[scr](<{blob('examples/simple/scr.yaml')}> 'Example')\n",
+        )
+
+    def test_single_quoted_title_on_link_inside_docs_is_unchanged(self):
+        text = "[here](./index.md 'Home')\n"
+        self.assertRewritten(text, text)
+
+    # Percent-encoded destinations.
+
+    def test_percent_encoded_path_is_decoded_for_lookup(self):
+        self.assertRewritten(
+            "[f](../examples/my%20file.yaml)\n",
+            f"[f]({blob('examples/my%20file.yaml')})\n",
+        )
+
+    def test_percent_encoded_path_keeps_fragment(self):
+        self.assertRewritten(
+            "[f](../examples/my%20file.yaml#top)\n",
+            f"[f]({blob('examples/my%20file.yaml', '#top')})\n",
+        )
+
+    def test_percent_encoded_angle_bracket_destination_is_rewritten(self):
+        self.assertRewritten(
+            "[f](<../examples/my%20file.yaml>)\n",
+            f"[f](<{blob('examples/my%20file.yaml')}>)\n",
+        )
+
+    def test_percent_encoded_escaped_angle_bracket_destination_is_rewritten(self):
+        self.assertRewritten(
+            "[f](&lt;../examples/my%20file.yaml>)\n",
+            f"[f]({blob('examples/my%20file.yaml')})\n",
+        )
+
+    def test_angle_bracket_destination_with_space_is_percent_encoded(self):
+        self.assertRewritten(
+            "[f](<../examples/my file.yaml>)\n",
+            f"[f](<{blob('examples/my%20file.yaml')}>)\n",
+        )
+
+    def test_percent_encoded_reference_definition_is_rewritten(self):
+        self.assertRewritten(
+            "[f][m]\n\n[m]: ../examples/my%20file.yaml\n",
+            f"[f][m]\n\n[m]: {blob('examples/my%20file.yaml')}\n",
+        )
+
+    def test_percent_encoded_missing_target_is_left_unchanged(self):
+        text = "[gone](../examples/no%20such.yaml)\n"
+        self.assertRewritten(text, text)
+
+    # Escaped backticks.
+
+    def test_escaped_backticks_do_not_open_code_span(self):
+        self.assertRewritten(
+            'r"\\' + BT + " [scr](../examples/simple/scr.yaml) \\" + BT + '"\n',
+            'r"\\' + BT + f" [scr]({blob('examples/simple/scr.yaml')}) \\" + BT + '"\n',
+        )
+
+    def test_backslash_before_closer_is_literal_inside_code_span(self):
+        text = BT + " [scr](../examples/simple/scr.yaml) \\" + BT + "\n"
+        self.assertRewritten(text, text)
+
+    def test_doubled_backslash_does_not_escape_backtick(self):
+        self.assertRewritten(
+            "\\\\" + BT + "code" + BT + " [a](../agent/README.md)\n",
+            "\\\\" + BT + "code" + BT + f" [a]({blob('agent/README.md')})\n",
+        )
+
+    def test_run_after_escaped_backtick_can_open_code_span(self):
+        # In \\```a``, the escaped backtick is literal and the remaining two
+        # backticks open a span that the following two backticks close.
+        text = "\\" + BT * 3 + " [scr](../examples/simple/scr.yaml) " + BT * 2 + "\n"
+        self.assertRewritten(text, text)
+
     # Fenced code blocks.
 
     def test_fenced_block_is_unchanged(self):
