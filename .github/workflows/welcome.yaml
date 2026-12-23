@@ -94,6 +94,8 @@ jobs:
                   '- The pull request says what you ran and what you could not',
                   '- The PR description explains the *why* behind your changes',
                   '',
+                  `During review, close every review thread yourself: fix it and reply "Fixed in \`<sha>\`", or reply with why it does not apply, then resolve it. A push alone does not close a thread, and \`main\` will not merge while one is open (see [CONTRIBUTING.md](https://github.com/${context.repo.owner}/${context.repo.repo}/blob/main/CONTRIBUTING.md#how-your-pull-request-gets-reviewed)).`,
+                  '',
                   'A maintainer will review this soon.',
                 ].join('\n'),
               });
