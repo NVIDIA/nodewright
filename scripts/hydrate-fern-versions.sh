@@ -55,5 +55,12 @@ for version_file in fern/versions/v*.yml; do
 		' "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
 	done
 
+	# Links in the frozen pages that point outside docs/ (examples/, agent/,
+	# operator/, ...) resolve against the repository, not the published site, so
+	# point them at the same path in the chart tag the pages were cut from.
+	# Links that stay inside docs/, and anything inside fenced or inline code,
+	# are left alone. Runs on freshly extracted pages, so it is idempotent.
+		python3 "$(dirname "${BASH_SOURCE[0]}")/rewrite-archived-links.py" "fern/versions/${version}-content" "${tag}"
+
 	echo "Extracted docs from ${version}"
 done
