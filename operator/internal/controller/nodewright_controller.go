@@ -4976,22 +4976,23 @@ func (r *SkyhookReconciler) HandleAutoTaint(ctx context.Context, clusterState *c
 			r.recorder.Eventf(node, nil, corev1.EventTypeWarning, EventsReasonAutoTaint, "TaintFailed",
 				"could not apply the runtime-required taint to node [%s], left out of reconciliation until it lands: %v", node.Name, err)
 		}
+		if added {
+			nodewrightReconcileAutoTaints.Inc()
+		}
 		changed = changed || added
 	}
 	return changed, untainted, utilerrors.NewAggregate(errs)
 }
 
 // addRuntimeRequiredTaint applies the runtime-required taint to a node that carries no
-// recognised one, optionally marking the node as auto-tainted. It goes through patchNodeState,
-// which re-reads inside each conflict retry: spec.taints is an atomic list, so a patch built from
-// the pass's snapshot replaces the whole list, dropping taints other controllers added since and
-// restoring ones they removed.
+// recognised one, optionally marking the node as auto-tainted, and reports whether its patch
+// landed. It re-reads the node inside each conflict retry: spec.taints is an atomic list, so a
+// patch built from the pass's snapshot replaces the whole list, dropping taints other controllers
+// added since and restoring ones they removed.
 func (r *SkyhookReconciler) addRuntimeRequiredTaint(ctx context.Context, nodeName string, markAutoTainted bool) (bool, error) {
 	taint := r.opts.GetRuntimeRequiredTaint()
-	added := false
-	err := patchNodeState(ctx, r.dal, r.uncached, r.Client, nodeName, func(node *corev1.Node) (bool, error) {
-		added = !hasAnyTaint(node, r.opts.GetRuntimeRequiredTaints())
-		if !added {
+	added, err := patchNodeStateFrom(ctx, r.dal, r.uncached, r.Client, nodeName, 0, func(node *corev1.Node) (bool, error) {
+		if hasAnyTaint(node, r.opts.GetRuntimeRequiredTaints()) {
 			return false, nil
 		}
 		node.Spec.Taints = append(node.Spec.Taints, taint)
