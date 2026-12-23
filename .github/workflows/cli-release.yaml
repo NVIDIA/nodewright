@@ -67,7 +67,9 @@ jobs:
         uses: actions/setup-go@v7.1.0
         with:
           go-version-file: operator/go.mod
-          cache-dependency-path: operator/go.sum
+          # A release build starts cold: a restored module or build cache would
+          # put bytes from an earlier run into the published binaries.
+          cache: false
 
       - name: Extract version from tag
         id: version

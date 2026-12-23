@@ -25,6 +25,7 @@
 name: Auto-Assign PR Author
 
 on:
+  # zizmor: ignore[dangerous-triggers] Only reads the event payload and calls the GitHub API; never runs pull request input.
   pull_request_target:
     types: [opened]
 

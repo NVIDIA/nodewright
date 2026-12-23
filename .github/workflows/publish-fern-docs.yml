@@ -59,6 +59,7 @@
 name: Publish Fern Docs
 
 on:
+  # zizmor: ignore[dangerous-triggers] The job runs only for a tag push to this repository or a manual dispatch, neither of which a fork can make.
   workflow_run:
     workflows: ["Create GitHub Release"]
     types: [completed]
@@ -85,10 +86,13 @@ jobs:
     # `on: workflow_run` has no tag filter, so the gate lives here. Runs of
     # "Create GitHub Release" for the operator, agent and cli tags fire this
     # workflow too; they are not docs-publishing events, so skip them rather than
-    # failing the run. Failed release runs are skipped as well.
+    # failing the run. Failed release runs are skipped as well, and so is any run
+    # that was not a tag push to this repository: the job can write to it.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'chart/v'))
     runs-on: ubuntu-latest
     # runs-on: linux-amd64-cpu8  # NVIDIA self-hosted runner
@@ -107,7 +111,7 @@ jobs:
           persist-credentials: false
 
       - name: Install yq
-        run: |
+        run: |  # zizmor: ignore[github-env] appends a fixed install directory
           if command -v yq &>/dev/null; then
             echo "yq already installed: $(yq --version)"
           else
