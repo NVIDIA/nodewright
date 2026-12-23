@@ -173,6 +173,10 @@ agent-rules-check: ## Fail if a rule in .claude/rules/ is malformed or the .clau
 notices-test: ## Run the unit tests for the notices generator's license completeness gate.
 	@python3 scripts/generate-notices_test.py
 
+.PHONY: archived-links-test
+archived-links-test: ## Run the unit tests for the archived Fern docs link rewriter.
+	@python3 scripts/rewrite-archived-links_test.py
+
 ##@ Changelog
 
 # Changelogs are generated from git history by scripts/gen-changelog.sh, which
