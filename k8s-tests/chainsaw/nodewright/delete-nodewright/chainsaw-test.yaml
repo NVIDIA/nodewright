@@ -27,7 +27,7 @@ spec:
     exec: 90s
   steps:
   - name: deploy and delete
-    description: Deploy a skyhook, verify completion metrics, delete it, and confirm all metrics are cleaned up
+    description: Deploy a skyhook, verify completion metrics, delete it, and confirm all metrics and its Node conditions are cleaned up
     try:
     - script:
         content: |
@@ -84,6 +84,18 @@ spec:
           ../../metrics_test.py nodewright_rollout_ceiling 1 -t nodewright_name=delete-skyhook -t policy_name=legacy -t compartment_name=__default__ -t strategy=fixed --not-found
           ../../metrics_test.py nodewright_rollout_completed 1 -t nodewright_name=delete-skyhook -t policy_name=legacy -t compartment_name=__default__ -t strategy=fixed --not-found
           ../../metrics_test.py nodewright_rollout_progress_percent 100 -t nodewright_name=delete-skyhook -t policy_name=legacy -t compartment_name=__default__ -t strategy=fixed --not-found
+    - error:
+        ## The deleted NodeWright's NotReady and Erroring conditions are gone. Checked after the
+        ## metrics rather than straight after the delete, so it also catches them being set again
+        ## a moment after the finalizer is released.
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            labels:
+              nodewright.nvidia.com/test-node: skyhooke2e
+          status:
+            (length(conditions[?starts_with(type, 'nodewright.nvidia.com/delete-skyhook/')]) > `0`): true
   - finally:
     - delete:
         file: nodewright.yaml

@@ -8631,6 +8631,310 @@ var _ = Describe("HandleFinalizer and the runtime-required taint", func() {
 	})
 })
 
+// A NodeWright's NotReady and Erroring conditions live in the Node's .status. The fake client
+// treats Node status as a subresource and, like the apiserver, ignores .status in a patch of the
+// Node itself, so these show whether Phase 3 really removes them.
+var _ = Describe("HandleFinalizer and the per-NodeWright Node conditions", func() {
+	const nodeName = "conditions-finalizer-node"
+	const name = "gone"
+	nodeLabels := map[string]string{"conditions-finalizer-test": "true"}
+	pkg := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "pkg", Version: "1.0.0"}, Image: "example/pkg"}
+	statusKey := fmt.Sprintf("%s/status_%s", v1alpha1.METADATA_PREFIX, name)
+
+	ownNotReady := corev1.NodeConditionType(fmt.Sprintf("%s/%s/NotReady", v1alpha1.METADATA_PREFIX, name))
+	ownErroring := corev1.NodeConditionType(fmt.Sprintf("%s/%s/Erroring", v1alpha1.METADATA_PREFIX, name))
+	otherNotReady := corev1.NodeConditionType(fmt.Sprintf("%s/other/NotReady", v1alpha1.METADATA_PREFIX))
+
+	newNodeWright := func(otherFinalizers ...string) *v1alpha1.NodeWright {
+		return &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Generation: 1, Finalizers: append([]string{SkyhookFinalizer}, otherFinalizers...), DeletionTimestamp: ptr(metav1.Now()),
+			},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector: metav1.LabelSelector{MatchLabels: nodeLabels},
+				Packages:     v1alpha1.Packages{pkg.Name: pkg},
+			},
+		}
+	}
+
+	// A node the NodeWright completed on, which also carries another NodeWright's condition and the
+	// kubelet's own.
+	newNode := func() *corev1.Node {
+		raw, err := json.Marshal(v1alpha1.NodeState{pkg.GetUniqueName(): {
+			Name: pkg.Name, Version: pkg.Version, Image: pkg.Image, Stage: v1alpha1.StageConfig, State: v1alpha1.StateComplete,
+		}})
+		Expect(err).ToNot(HaveOccurred())
+		labels := map[string]string{statusKey: string(v1alpha1.StatusComplete)}
+		maps.Copy(labels, nodeLabels)
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   nodeName,
+				Labels: labels,
+				Annotations: map[string]string{
+					nodeStateAnnotationKey(name): string(raw),
+					statusKey:                    string(v1alpha1.StatusComplete),
+				},
+			},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+				{Type: ownNotReady, Status: corev1.ConditionFalse, Reason: "Complete"},
+				{Type: ownErroring, Status: corev1.ConditionFalse, Reason: "Not Erroring"},
+				{Type: otherNotReady, Status: corev1.ConditionFalse, Reason: "Complete"},
+				{Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady"},
+			}},
+		}
+	}
+
+	newReconciler := func(funcs interceptor.Funcs, otherFinalizers ...string) (*SkyhookReconciler, client.Client) {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		fakeClient := newFakeClientBuilder().
+			WithScheme(scheme).
+			WithObjects(newNodeWright(otherFinalizers...), newNode()).
+			WithStatusSubresource(&v1alpha1.NodeWright{}).
+			Build()
+		c := interceptor.NewClient(fakeClient, funcs)
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), opts)
+		Expect(err).ToNot(HaveOccurred())
+		return r, c
+	}
+
+	currentState := func(c client.Client) *clusterState {
+		GinkgoHelper()
+		nodeWrights := &v1alpha1.NodeWrightList{}
+		Expect(c.List(ctx, nodeWrights)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		cs, err := BuildState(nodeWrights, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(cs.skyhooks).To(HaveLen(1))
+		Expect(cs.skyhooks[0].GetNodes()).To(HaveLen(1))
+		return cs
+	}
+
+	finalize := func(r *SkyhookReconciler, c client.Client) (bool, error) {
+		cs := currentState(c)
+		return r.HandleFinalizer(ctx, cs.skyhooks[0], cs)
+	}
+
+	liveNode := func(c client.Client) *corev1.Node {
+		GinkgoHelper()
+		node := &corev1.Node{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, node)).To(Succeed())
+		return node
+	}
+
+	conditionTypes := func(node *corev1.Node) []corev1.NodeConditionType {
+		got := make([]corev1.NodeConditionType, 0, len(node.Status.Conditions))
+		for _, c := range node.Status.Conditions {
+			got = append(got, c.Type)
+		}
+		return got
+	}
+
+	isNodeStatus := func(obj client.Object, subResource string) bool {
+		_, isNode := obj.(*corev1.Node)
+		return isNode && subResource == "status"
+	}
+
+	It("removes them and keeps the kubelet's conditions and another NodeWright's", func() {
+		r, c := newReconciler(interceptor.Funcs{})
+
+		handled, err := finalize(r, c)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+
+		node := liveNode(c)
+		Expect(conditionTypes(node)).To(ConsistOf(otherNotReady, corev1.NodeReady))
+		Expect(node.Labels).ToNot(HaveKey(statusKey))
+		Expect(node.Annotations).ToNot(HaveKey(statusKey))
+		Expect(c.Get(ctx, types.NamespacedName{Name: name}, &v1alpha1.NodeWright{})).To(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("leaves a condition the kubelet rewrote during the pass as the kubelet wrote it", func() {
+		// The kubelet rewrites its own conditions all the time. A patch that re-sent the whole list
+		// would put back the copy this pass read.
+		r, c := newReconciler(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, cl client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if isNodeStatus(obj, subResource) {
+					live := liveNode(cl)
+					for i := range live.Status.Conditions {
+						if live.Status.Conditions[i].Type == corev1.NodeReady {
+							live.Status.Conditions[i].Status = corev1.ConditionFalse
+							live.Status.Conditions[i].Reason = "KubeletNotReady"
+						}
+					}
+					Expect(cl.Status().Update(ctx, live)).To(Succeed())
+				}
+				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		})
+
+		handled, err := finalize(r, c)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+
+		node := liveNode(c)
+		Expect(conditionTypes(node)).To(ConsistOf(otherNotReady, corev1.NodeReady))
+		ready := node.Status.Conditions[slices.IndexFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
+			return c.Type == corev1.NodeReady
+		})]
+		Expect(ready.Status).To(Equal(corev1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("KubeletNotReady"))
+	})
+
+	It("keeps a condition the kubelet adds during the pass to a node that carried only these", func() {
+		// Removing every condition the pass read must not clear the list, and with it whatever
+		// was added since.
+		kubeletReported := false
+		r, c := newReconciler(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, cl client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if isNodeStatus(obj, subResource) && !kubeletReported {
+					kubeletReported = true
+					live := liveNode(cl)
+					live.Status.Conditions = append(live.Status.Conditions, corev1.NodeCondition{
+						Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady",
+					})
+					Expect(cl.Status().Update(ctx, live)).To(Succeed())
+				}
+				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		node := liveNode(c)
+		node.Status.Conditions = slices.DeleteFunc(node.Status.Conditions, func(cond corev1.NodeCondition) bool {
+			return cond.Type != ownNotReady && cond.Type != ownErroring
+		})
+		Expect(c.Status().Update(ctx, node)).To(Succeed())
+
+		handled, err := finalize(r, c)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		Expect(kubeletReported).To(BeTrue())
+		Expect(conditionTypes(liveNode(c))).To(ConsistOf(corev1.NodeReady))
+	})
+
+	It("keeps the finalizer and leaves the node as it was when the conditions cannot be removed, and cleans it up on the next pass", func() {
+		denied := true
+		nodePatches := 0
+		r, c := newReconciler(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, isNode := obj.(*corev1.Node); isNode {
+					nodePatches++
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, cl client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if isNodeStatus(obj, subResource) && denied {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "nodes/status"}, obj.GetName(), fmt.Errorf("simulated admission denial"))
+				}
+				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		})
+
+		handled, err := finalize(r, c)
+		Expect(err).To(MatchError(ContainSubstring("error removing conditions from node")))
+		Expect(handled).To(BeFalse())
+		stored := &v1alpha1.NodeWright{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: name}, stored)).To(Succeed())
+		Expect(stored.Finalizers).To(ContainElement(SkyhookFinalizer))
+		Expect(nodePatches).To(BeZero())
+		node := liveNode(c)
+		Expect(node.Labels).To(HaveKeyWithValue(statusKey, string(v1alpha1.StatusComplete)))
+		Expect(node.Annotations).To(HaveKey(statusKey))
+		Expect(conditionTypes(node)).To(ConsistOf(ownNotReady, ownErroring, otherNotReady, corev1.NodeReady))
+
+		denied = false
+		handled, err = finalize(r, c)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		node = liveNode(c)
+		Expect(node.Labels).ToNot(HaveKey(statusKey))
+		Expect(node.Annotations).ToNot(HaveKey(statusKey))
+		Expect(conditionTypes(node)).To(ConsistOf(otherNotReady, corev1.NodeReady))
+	})
+
+	It("does not set them again while the released NodeWright is still listed", func() {
+		// Another controller's finalizer keeps it listed here, as a lagging cache does for a moment
+		// after any delete.
+		r, c := newReconciler(interceptor.Funcs{}, "example.com/foreign")
+
+		handled, err := finalize(r, c)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+		stored := &v1alpha1.NodeWright{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: name}, stored)).To(Succeed())
+		Expect(stored.Finalizers).To(ConsistOf("example.com/foreign"))
+
+		// Every pass refreshes each listed NodeWright before it handles the finalizer.
+		cs := currentState(c)
+		Expect(r.refreshSkyhookConditions(ctx, cs, cs.skyhooks[0])).To(Succeed())
+		Expect(conditionTypes(liveNode(c))).To(ConsistOf(otherNotReady, corev1.NodeReady))
+	})
+
+	DescribeTable("does not set them again from a snapshot that still shows the finalizer", func(otherFinalizers []string, saveErr string) {
+		// The cache can show the NodeWright with the finalizer for a moment after it was released,
+		// while it already shows the node without the conditions.
+		r, c := newReconciler(interceptor.Funcs{}, otherFinalizers...)
+		stale := currentState(c).skyhooks[0].GetSkyhook().NodeWright.DeepCopy()
+
+		handled, err := finalize(r, c)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(handled).To(BeTrue())
+
+		nodes := &corev1.NodeList{}
+		Expect(c.List(ctx, nodes)).To(Succeed())
+		cs, err := BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*stale}}, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		err = r.refreshSkyhookConditions(ctx, cs, cs.skyhooks[0])
+		if saveErr == "" {
+			Expect(err).ToNot(HaveOccurred())
+		} else {
+			Expect(err).To(MatchError(ContainSubstring(saveErr)))
+		}
+		Expect(conditionTypes(liveNode(c))).To(ConsistOf(otherNotReady, corev1.NodeReady))
+	},
+		// Saving the NodeWright's own status then fails as well.
+		Entry("once the NodeWright is gone", nil, "not found"),
+		Entry("while another finalizer keeps the NodeWright", []string{"example.com/foreign"}, ""),
+	)
+
+	It("does not set them when the NodeWright being deleted cannot be read", func() {
+		var failGet bool
+		r, c := newReconciler(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*v1alpha1.NodeWright); ok && failGet {
+					return apierrors.NewServiceUnavailable("simulated apiserver outage")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		})
+		node := liveNode(c)
+		node.Status.Conditions = slices.DeleteFunc(node.Status.Conditions, func(cond corev1.NodeCondition) bool {
+			return cond.Type == ownNotReady || cond.Type == ownErroring
+		})
+		Expect(c.Status().Update(ctx, node)).To(Succeed())
+
+		failGet = true
+		cs := currentState(c)
+		Expect(r.refreshSkyhookConditions(ctx, cs, cs.skyhooks[0])).To(MatchError(ContainSubstring("simulated apiserver outage")))
+		Expect(conditionTypes(liveNode(c))).To(ConsistOf(otherNotReady, corev1.NodeReady))
+	})
+
+	It("keeps them current while the NodeWright still holds the finalizer", func() {
+		r, c := newReconciler(interceptor.Funcs{})
+		node := liveNode(c)
+		node.Status.Conditions = slices.DeleteFunc(node.Status.Conditions, func(cond corev1.NodeCondition) bool {
+			return cond.Type == ownNotReady || cond.Type == ownErroring
+		})
+		Expect(c.Status().Update(ctx, node)).To(Succeed())
+
+		cs := currentState(c)
+		Expect(r.refreshSkyhookConditions(ctx, cs, cs.skyhooks[0])).To(Succeed())
+		Expect(conditionTypes(liveNode(c))).To(ConsistOf(ownNotReady, ownErroring, otherNotReady, corev1.NodeReady))
+	})
+})
+
 // RunSkyhookPackages drains for the uninstall-cycle packages it runs ahead of RunNext's, and for
 // RunNext's only as filterApplicablePackages leaves them, so these pin that both drain-blocked
 // signals count exactly that work. Fake client or direct calls only: a Node the suite's envtest manager selects could be drained,
