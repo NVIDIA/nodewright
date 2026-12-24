@@ -102,11 +102,7 @@ spec:
         shellArgs: *errexit
         content: |
           ## post-interrupt and post-interrupt-check both have to run after a service interrupt,
-          ## the same two assertions post_interrupt/ makes for the noop case. The inverted grep
-          ## is the missing-configmap-key guard from #605; every stage this package traverses
-          ## has a script, so it can only fire on a real defect. It sees only the surviving
-          ## shellscript_run.sh logs: the apply log has been rotated away (covered by the stale
-          ## marker above) and the interrupt's own log lives under shellscript/1.1.1/interrupts/.
+          ## the same two assertions post_interrupt/ makes for the noop case.
           ../check_node.sh kind-worker "cat /var/log/skyhook/service-restart-agent-operator/shellscript/1.1.1/*.log" "post interrupt ran" 10
       continueOnError: true
     - script:
@@ -119,6 +115,11 @@ spec:
         shell: bash
         shellArgs: *errexit
         content: |
+          ## The inverted grep is the missing-configmap-key guard from #605; every stage this
+          ## package traverses has a script, so it can only fire on a real defect. It sees only
+          ## the surviving shellscript_run.sh logs: the apply log has been rotated away (covered
+          ## by the stale marker above) and the interrupt's own log lives under
+          ## shellscript/1.1.1/interrupts/.
           ../check_node.sh kind-worker "cat /var/log/skyhook/service-restart-agent-operator/shellscript/1.1.1/*.log" "Could not find file" 2 true
       continueOnError: true
     - script:
@@ -136,6 +137,7 @@ spec:
         content: |
           ## This is the only scenario that installs anything on the node outside the agent's
           ## own state, so leave kind-worker as it was found: stop and remove the unit, reload
-          ## the manager, and drop the markers. Non-gating on purpose, like the cleanup above.
+          ## the manager, and drop the markers. Best-effort on purpose, so this op under finally keeps
+          ## chainsaw's default shell; the errexit rule covers try only.
           ../check_node.sh kind-worker "systemctl stop nodewright-e2e 2>/dev/null; rm -f /etc/systemd/system/nodewright-e2e.service; systemctl daemon-reload; systemctl reset-failed nodewright-e2e 2>/dev/null; true" ".*" 2
           ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/service-restart-agent-operator/service-restarts /var/lib/skyhook/service-restart-agent-operator/service-restarts-stale || true" ".*" 2

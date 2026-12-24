@@ -96,13 +96,6 @@ spec:
           ## coverage at all before this test, and they are the ones the cutover cannot walk
           ## back: a package uninstalled by a divergent agent leaves the host in a state no
           ## later stage repairs.
-          ##
-          ## The inverted grep catches a missing configmap key, which shellscript_run.sh
-          ## reports on stdout while still exiting 0. It only sees the logs still on disk:
-          ## both agents keep the 5 newest shellscript_run.sh logs, and this package runs six
-          ## stages through it, so the apply log has already been rotated away by now and a
-          ## missing apply.sh would get past this guard. Every other scenario exercises apply,
-          ## so that gap is accepted rather than raced.
           ../check_node.sh kind-worker "cat /var/log/skyhook/uninstall-agent-operator/shellscript/1.1.1/*.log" "uninstall ran" 10
       continueOnError: true
     - script:
@@ -115,6 +108,12 @@ spec:
         shell: bash
         shellArgs: *errexit
         content: |
+          ## The inverted grep catches a missing configmap key, which shellscript_run.sh
+          ## reports on stdout while still exiting 0. It only sees the logs still on disk:
+          ## both agents keep the 5 newest shellscript_run.sh logs, and this package runs six
+          ## stages through it, so the apply log has already been rotated away by now and a
+          ## missing apply.sh would get past this guard. Every other scenario exercises apply,
+          ## so that gap is accepted rather than raced.
           ../check_node.sh kind-worker "cat /var/log/skyhook/uninstall-agent-operator/shellscript/1.1.1/*.log" "Could not find file" 2 true
       continueOnError: true
     - script:

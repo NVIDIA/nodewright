@@ -184,7 +184,9 @@ chainsaw_scripts_without_errexit = '.spec.steps[].try[] | select(has("script")) 
 chainsaw-script-lint: ## Fail if a script op under try: in k8s-tests/operator-agent does not run with errexit.
 	@$(MAKE) -C operator --no-print-directory yq >/dev/null
 	@status=0; \
-	for f in $$(find k8s-tests/operator-agent -name chainsaw-test.yaml | sort); do \
+	files=$$(find k8s-tests/operator-agent -name chainsaw-test.yaml | sort); \
+	[ -n "$$files" ] || { echo "chainsaw-script-lint: no chainsaw-test.yaml under k8s-tests/operator-agent"; exit 1; }; \
+	for f in $$files; do \
 		lines=$$($(YQ) $(chainsaw_scripts_without_errexit) "$$f") || exit 1; \
 		for line in $$lines; do \
 			echo "$$f:$$line: script op has no -e in shellArgs; add shell: bash and shellArgs: *errexit"; \

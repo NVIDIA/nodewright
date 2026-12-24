@@ -71,6 +71,9 @@ spec:
         shell: bash
         shellArgs: *errexit
         content: |
+          ## The guard for the same failure from the other side: a missing configmap key makes
+          ## shellscript_run.sh print "Could not find file ..." and exit 0, so this fails if any
+          ## surviving log contains it.
           ../check_node.sh kind-worker "cat /var/log/skyhook/check-results-agent-operator/shellscript/1.1.1/*.log" "Could not find file" 2 true
       continueOnError: true
     - script:

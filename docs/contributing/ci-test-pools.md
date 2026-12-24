@@ -133,7 +133,7 @@ Chainsaw can run the block under a shell of your choosing instead: a script op a
       ...
 ```
 
-Use the alias, not a merge key (`<<: *errexit`): chainsaw v0.2.15 accepts a merge key in `chainsaw lint test` but fails to parse it when the test runs.
+The anchor is on the list itself, so each op aliases it as the value of `shellArgs`. A merge key (`<<`) cannot carry it, because `<<` merges mappings and `shellArgs` is a sequence.
 
 `make chainsaw-script-lint` (the `meta-lint` job in `lint-ci.yaml`, so every pull request) checks the structure: every `script:` op under `try:` must carry an `-e` flag in `shellArgs`. It reads the YAML, not the shell, so it does not matter what a block contains. Ops under `finally:` and `cleanup:` are exempt: they are best-effort by design and must not abort on the first command that fails.
 
@@ -156,7 +156,7 @@ Errexit makes an op stop at its first failure, so a block that holds several ind
 
 A variable shared by several checks is written out in each, since every op is its own shell. Setup and precondition ops, where a failure makes every later op meaningless, do not get `continueOnError`: they fail the step at once.
 
-Only `k8s-tests/operator-agent/` is checked. The other chainsaw suites predate the rule and still have multi-command script blocks of their own; they are to follow.
+Only `k8s-tests/operator-agent/` is checked. The other chainsaw suites predate the rule and still have multi-command script blocks of their own; #686 stays open for them.
 
 ## Adding a new pool
 

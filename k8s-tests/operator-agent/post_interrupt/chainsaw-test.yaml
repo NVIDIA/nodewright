@@ -60,18 +60,11 @@ spec:
           ## stages run as no-ops and prove only that the operator scheduled them. These
           ## assertions are what make the stages actually execute agent code.
           ##
-          ## The inverted grep catches the failure mode those two cannot: shellscript_run.sh
-          ## prints "Could not find file ..." and exits 0 on a missing configmap key, so a typo
-          ## would otherwise leave a stage a silent no-op. It only sees the logs still on disk:
-          ## both agents keep the 5 newest shellscript_run.sh logs, and this package runs six
-          ## stages through it, so the apply log has already been rotated away by now and a
-          ## missing apply.sh would get past this guard. Every other scenario exercises apply,
-          ## so that gap is accepted rather than raced.
-          ##
           ## The assert on assert.yaml above already waited for the package to reach complete,
           ## so these files exist by now and a long retry budget buys nothing. It costs on the
-          ## failure path: two 60-retry polls in one script op exceed the 90s exec timeout and
-          ## the op is killed before check_node.sh prints its Data:/Check: diagnostic.
+          ## failure path: check_node.sh sleeps a second between tries and each try is a kubectl
+          ## exec, so a single 60-retry poll runs close to the 90s exec timeout, and past it the
+          ## op is killed before check_node.sh prints its Data:/Check: diagnostic.
           ../check_node.sh kind-worker "cat /var/log/skyhook/post-interrupt-agent-operator/shellscript/1.1.1/*.log" "post interrupt ran" 10
       continueOnError: true
     - script:
@@ -84,6 +77,13 @@ spec:
         shell: bash
         shellArgs: *errexit
         content: |
+          ## The inverted grep catches the failure mode the two checks above cannot:
+          ## shellscript_run.sh prints "Could not find file ..." and exits 0 on a missing
+          ## configmap key, so a typo would otherwise leave a stage a silent no-op. It only sees
+          ## the logs still on disk: both agents keep the 5 newest shellscript_run.sh logs, and
+          ## this package runs six stages through it, so the apply log has already been rotated
+          ## away by now and a missing apply.sh would get past this guard. Every other scenario
+          ## exercises apply, so that gap is accepted rather than raced.
           ../check_node.sh kind-worker "cat /var/log/skyhook/post-interrupt-agent-operator/shellscript/1.1.1/*.log" "Could not find file" 2 true
       continueOnError: true
     - script:
