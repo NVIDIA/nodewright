@@ -38,14 +38,22 @@ spec:
   steps:
   - try:
     - script:
+        ## Every script op in try runs under bash -e: chainsaw's default `sh -c` gates only
+        ## on the last command. The list is declared here and aliased by the ops below.
+        shell: bash
+        shellArgs: &errexit [-euo, pipefail, -c]
         content: |
           ## remove annotation from last run
           ../../../operator/bin/nodewright reset failing-service-interrupt-agent-operator --confirm 2>/dev/null || true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## reinstall the debug pod in case it was deleted
           ../setup.sh kind-worker setup
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## clean up agent state from prior runs
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/failing-service-interrupt-agent-operator || true" ".*" 2
