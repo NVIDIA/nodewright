@@ -62,7 +62,7 @@ The batch state tracks:
 After reset, the next reconciliation will start from batch 1.
 
 With --clear-stale-erroring, nodes whose status still reads erroring although no package on
-them failed are first set back to waiting. Nodes stalled this way on operator v0.19.0 or
+them failed are first set back to waiting. Nodes stalled this way on operator v0.19.x or
 earlier keep the rollout stopped, and a batch reset alone is undone by the next reconcile.
 A node is left alone if a package on it is erroring or unknown, if a drain was started on it,
 or if its package state cannot be read. Package state is never changed, so nothing re-runs.
