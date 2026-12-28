@@ -36,8 +36,3 @@
 ^https?://helm\.ngc\.nvidia\.com
 ^https?://nvcr\.io/.+
 ^https?://gitlab-master\.nvidia\.com
-
-# GitHub Discussions — disabled on the renamed nodewright repo. The
-# CONTRIBUTING/README/SUPPORT links to skyhook/discussions 404 because
-# Discussions weren't enabled on the new repo. Tracked separately.
-^https?://github\.com/NVIDIA/(skyhook|nodewright)/discussions

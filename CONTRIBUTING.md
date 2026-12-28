@@ -19,7 +19,7 @@ Maintainers, decision-making, and the process for becoming a maintainer are docu
 
 - **Bug reports**: Use the [bug report template](https://github.com/NVIDIA/nodewright/issues/new?template=bug_report_form.yml).
 - **Feature requests**: Use the [feature request template](https://github.com/NVIDIA/nodewright/issues/new?template=feature_request_form.yml).
-- **Questions**: Use [GitHub Discussions](https://github.com/NVIDIA/nodewright/discussions), or [join the DSX AI Factory Slack](https://inviter.co/dsx-ai-factory), then open the [#nodewright channel](https://dsx-ai-factory.slack.com/archives/C0CF3B0Q64V).
+- **Questions**: [Join the DSX AI Factory Slack](https://inviter.co/dsx-ai-factory), then open the [#nodewright channel](https://dsx-ai-factory.slack.com/archives/C0CF3B0Q64V).
 - **Security vulnerabilities**: Do **not** file a public issue. See [SECURITY.md](SECURITY.md).
 
 ### Issue priority
@@ -78,6 +78,7 @@ These searches are also saved as shared views on the [Issues page](https://githu
 
 - [Ready to pick up](https://github.com/NVIDIA/nodewright/issues?q=is%3Aissue%20is%3Aopen%20label%3Aready%20no%3Aassignee): `ready` issues nobody has claimed.
 - [Good first issues](https://github.com/NVIDIA/nodewright/issues?q=is%3Aissue%20is%3Aopen%20label%3Aready%20label%3A%22good%20first%20issue%22%20no%3Aassignee): the same, limited to issues suited to a first contribution.
+- [Help wanted](https://github.com/NVIDIA/nodewright/issues?q=is%3Aissue%20is%3Aopen%20label%3Aready%20label%3A%22help%20wanted%22%20no%3Aassignee): the same, limited to larger issues where maintainers would especially welcome outside help. Expect to know the code or be ready to learn it.
 - [Needs triage](https://github.com/NVIDIA/nodewright/issues?q=is%3Aissue%20is%3Aopen%20label%3Aneeds-triage): waiting on a maintainer. One with an assignee is already being worked on by the person who opened it, so it is worth triaging first.
 - [Waiting on the reporter](https://github.com/NVIDIA/nodewright/issues?q=is%3Aissue%20is%3Aopen%20label%3Aneeds-info)
 - [Blocked](https://github.com/NVIDIA/nodewright/issues?q=is%3Aissue%20is%3Aopen%20label%3Ablocked)
@@ -366,7 +367,7 @@ This adds the license header based on the LICENSE file and removes/replaces any 
 
 ## Community standards
 
-We enforce the [Code of Conduct](CODE_OF_CONDUCT.md) in every project space: issues, pull requests, discussions, and any venue where someone is representing NodeWright.
+We enforce the [Code of Conduct](CODE_OF_CONDUCT.md) in every project space: issues, pull requests, the #nodewright Slack channel, and any venue where someone is representing NodeWright.
 
 ### Reporting
 
