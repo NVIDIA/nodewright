@@ -1,0 +1,154 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The native Priority field is the only place priority is set
+# (CONTRIBUTING.md#issue-priority), but GitHub shows it only to organization
+# members and repository collaborators. This workflow copies it into a public
+# priority/* label. The copy goes one way: a label changed by hand is put back
+# and never changes the field. This workflow's own label changes are made with
+# GITHUB_TOKEN, which does not trigger workflows, so it never reacts to itself.
+#
+# Run it by hand to sync one issue, or every open issue when no number is given.
+
+name: Issue Priority Label
+
+on:
+  issues:
+    # field_added also fires when a set value changes.
+    types: [field_added, field_removed, labeled, unlabeled, reopened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue to sync; leave empty for every open issue
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+
+  sync:
+    name: Sync the priority label
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.action == 'reopened' ||
+      github.event.issue_field.name == 'Priority' ||
+      startsWith(github.event.label.name, 'priority/')
+    # One run at a time, so a sync of every issue cannot overwrite a newer
+    # change to one of them. queue: max because the default keeps a single
+    # pending run and cancels the one it replaces.
+    concurrency:
+      group: issue-priority
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    timeout-minutes: 10
+    steps:
+      - name: Copy the Priority field to the label
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+        with:
+          script: |
+            // The label names are defined in .github/labels.yml.
+            const labelFor = {
+              Urgent: 'priority/P0',
+              High: 'priority/P0',
+              Medium: 'priority/P1',
+              Low: 'priority/P2',
+            };
+            const managed = new Set(Object.values(labelFor));
+            const { owner, repo } = context.repo;
+
+            async function sync(number) {
+              // Read fresh: the field may have changed since this run was queued.
+              const { repository } = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    viewerCanSeeIssueFields
+                    issueFields(first: 100) {
+                      nodes { ... on IssueFieldCommon { name } }
+                    }
+                    issue(number: $number) {
+                      labels(first: 100) { nodes { name } }
+                      issueFieldValues(first: 100) {
+                        nodes {
+                          ... on IssueFieldSingleSelectValue {
+                            name
+                            field { ... on IssueFieldCommon { name } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }`,
+                { owner, repo, number },
+              );
+              // A hidden, renamed or deleted field looks the same as an unset
+              // Priority, and treating it that way would strip the label from
+              // every issue.
+              if (!repository.viewerCanSeeIssueFields) {
+                throw new Error('This token cannot read issue fields');
+              }
+              if (!repository.issueFields.nodes.some(f => f.name === 'Priority')) {
+                throw new Error('There is no issue field named Priority');
+              }
+              const { labels, issueFieldValues } = repository.issue;
+              const priority = issueFieldValues.nodes.find(v => v.field?.name === 'Priority')?.name;
+              const wanted = labelFor[priority];
+              if (priority && !wanted) {
+                throw new Error(`No label is mapped to Priority "${priority}"`);
+              }
+
+              const current = labels.nodes.map(l => l.name).filter(n => managed.has(n));
+              const stale = current.filter(n => n !== wanted);
+              const issue = { owner, repo, issue_number: number };
+              if (wanted && !current.includes(wanted)) {
+                await github.rest.issues.addLabels({ ...issue, labels: [wanted] });
+                core.info(`#${number}: added ${wanted}`);
+              }
+              for (const name of stale) {
+                try {
+                  await github.rest.issues.removeLabel({ ...issue, name });
+                } catch (err) {
+                  if (err.status !== 404) throw err;  // already removed
+                }
+                core.info(`#${number}: removed ${name}`);
+              }
+            }
+
+            const requested = Number(process.env.ISSUE_NUMBER);
+            if (requested) {
+              await sync(requested);
+              return;
+            }
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', per_page: 100,
+            });
+            const failed = [];
+            for (const { number } of open.filter(i => !i.pull_request)) {
+              try {
+                await sync(number);
+              } catch (err) {
+                core.error(`#${number}: ${err.message}`);
+                failed.push(`#${number}`);
+              }
+            }
+            if (failed.length) {
+              core.setFailed(`Not synced: ${failed.join(', ')}`);
+            }
