@@ -49,7 +49,7 @@ spec:
   - command:
     - /manager
     ((env[?name == 'RUNTIME_REQUIRED_TAINT'].value)[0] == 'nodewright.nvidia.com=runtime-required:NoSchedule'): true 
-    (image == 'ghcr.io/nvidia/nodewright/operator:latest' || contains(image, 'localhost:5005/skyhook-operator')): true
+    (image == 'ghcr.io/nvidia/nodewright/operator:latest' || (starts_with(image, 'localhost:') && contains(image, '/skyhook-operator:'))): true
     livenessProbe:
       failureThreshold: 3
       httpGet:

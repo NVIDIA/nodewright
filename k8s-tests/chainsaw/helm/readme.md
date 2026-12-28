@@ -4,6 +4,8 @@ This directory holds all the tests for the nodewright operator's helm chart. It 
 
 `helm-upgrade-rollback-test` is the odd one out: it installs the last pre-rename chart release from the registry, upgrades the working tree's chart over it, and then rolls back. It exists because in-cluster resource names can only be renamed safely once, and a local render cannot reproduce the pre-rename objects the upgrade has to clean up or the rollback has to restore. Its rollback half is the regression test for #469, where rolling back across the rename wedged with no Ready operator pod, so a failure there means that has come back.
 
+`helm-upgrade-live-objects-test` also starts from a published chart, but from the newest final release and with NodeWrights in the cluster: one complete, one with a package running, and one with a dependency cycle. It checks that upgrading to the working tree neither reruns nor strands any of them.
+
 ## Test Image
 
 The image that is used by these tests should be `ghcr.io/nvidia/skyhook/operator:test` (NOTE: this does not exist in the current github CI, this needs to be fixed) since this will be built in CI every time a commit is pushed to Gitlab and will make sure that you current changes to the operator are compatible with the helm chart still. 
