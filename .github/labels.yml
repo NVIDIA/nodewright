@@ -26,7 +26,7 @@
 # Label categories:
 #   Type:      issue Type (Bug/Enhancement/Documentation/Task/Epic/Initiative) is
 #              a native GitHub Issue Type set by the org, not a label
-#   Priority:  a native GitHub issue Field set by maintainers, not a label
+#   Priority:  a public copy of the native Priority field, written by a workflow
 #   State:     where an open issue is in triage; exactly one per open issue
 #   Component: which part of the project is affected
 #   Lifecycle: stale automation and freeze exemptions
@@ -43,11 +43,26 @@
   description: "Documentation change (PR path label; doc issues use the Documentation type)"
 
 # ── Priority ─────────────────────────────────────────────────────────────────
-# Priority is a native GitHub issue Field (Urgent / High / Medium / Low), set
-# from the Fields section of the issue sidebar. It is deliberately NOT modelled
-# as a label and is NOT collected by the issue forms: prioritization is a
-# maintainer call made during triage, not something a reporter self-declares.
-# Do not add priority/*, P0/P1/P2, or severity labels here.
+# Priority is set in one place: the native GitHub issue Field (Urgent / High /
+# Medium / Low) in the issue sidebar, by a maintainer during triage. The issue
+# forms do not ask for it. GitHub shows the field only to organization members
+# and repository collaborators, so workflows/issue-priority.yaml copies it into
+# these labels. Never add or remove one by hand. The names are repeated in each
+# of these; change them together:
+#   - workflows/issue-priority.yaml: labelFor, and the prefix in the job's if:
+#   - CONTRIBUTING.md (Issue priority) and .claude/CLAUDE.md
+
+- name: "priority/P0"
+  color: "d73a4a"
+  description: "Priority field is Urgent or High; set by a workflow, not by hand"
+
+- name: "priority/P1"
+  color: "e9962e"
+  description: "Priority field is Medium; set by a workflow, not by hand"
+
+- name: "priority/P2"
+  color: "fbca04"
+  description: "Priority field is Low; set by a workflow, not by hand"
 
 # ── State ────────────────────────────────────────────────────────────────────
 # Every open issue carries exactly one of these. triage.yaml adds needs-triage

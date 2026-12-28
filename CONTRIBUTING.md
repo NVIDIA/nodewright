@@ -24,7 +24,18 @@ Maintainers, decision-making, and the process for becoming a maintainer are docu
 
 ### Issue priority
 
-Maintainers communicate an issue's priority with its **Priority** field (Urgent / High / Medium / Low), which they set in the issue sidebar during triage. Priority is never a label, and reporters do not set it; the issue forms do not ask for it.
+Maintainers set an issue's priority during triage, in the **Priority** field in the issue sidebar. Reporters do not set it, and the issue forms do not ask for it. GitHub shows that field only to members of the NVIDIA organization and repository collaborators, so a workflow copies it into a label everyone can see:
+
+| Priority field | Label | Meaning |
+| --- | --- | --- |
+| Urgent or High | `priority/P0` | Major functionality is broken with no workaround, or work the project needs next |
+| Medium | `priority/P1` | Something falls short but has limited impact or a workaround, or planned work that is not urgent |
+| Low | `priority/P2` | Minor impact, or work that would be nice to have |
+| Not set | None | No maintainer has decided the priority yet |
+
+The field is the only place priority is set. When a maintainer sets, changes or clears it, the [Issue Priority Label](.github/workflows/issue-priority.yaml) workflow updates the label shortly after. Do not add or remove a `priority/*` label by hand: that does not change the priority, and the workflow puts the label back. If a label is out of step with the field, a maintainer can run the workflow from the Actions tab with the issue's number, or with no number to sync every open issue.
+
+Priority says how much an issue matters, not whether work on it can start; that is its [state](#issue-states).
 
 Critical bugs and security vulnerabilities are prioritized, as [SUPPORT.md](SUPPORT.md#what-to-expect) says. Report a security vulnerability through [SECURITY.md](SECURITY.md) rather than an issue.
 
@@ -154,6 +165,7 @@ Renovate uses the repository's `GITHUB_TOKEN`, not a PAT or GitHub App. GitHub t
 - **Reviewers are assigned automatically** from [`.github/CODEOWNERS`](.github/CODEOWNERS) based on the paths you touched. You do not need to find a reviewer yourself.
 - **One approval from a code owner** for the affected paths is enough for most changes. Changes to a public contract — a CRD field, CLI flag, annotation, metric, or lifecycle semantics — additionally require approval from a maintainer who did not author the change.
 - **All required checks must pass** before merge, and the branch must be up to date with `main`. Pull request CI runs from `.github/workflows/merge-gate.yaml`, whose `ci-gate` job rolls every gating workflow into one required status (commit linting is required separately); see [Gate jobs](docs/contributing/ci-test-pools.md#gate-jobs).
+- **Every review thread must be resolved** before merge, and `main` enforces it. Pushing a fix does not close a thread, so close each one yourself: fix it and reply "Fixed in `<sha>`", or reply with why it does not apply, then resolve it. That reply is also what gets CodeRabbit to resolve its own threads.
 - **Decisions are made by lazy consensus.** A change is accepted if no maintainer raises a blocking objection within a reasonable review window — at least five business days for non-trivial changes. A maintainer blocking a change must give a concrete technical rationale and an actionable path forward. The full process, including how to escalate a disagreement, is in [GOVERNANCE.md](GOVERNANCE.md#decision-making).
 - **If your PR goes quiet**, comment on it — a ping is welcome and is the fastest way to get it moving. A bot also nudges the author on PRs with no activity for 7 days.
 
