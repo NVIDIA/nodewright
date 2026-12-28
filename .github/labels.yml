@@ -126,7 +126,7 @@
 
 - name: "lifecycle/stale"
   color: "b4b4b4"
-  description: "No activity for 90+ days. Will be closed after 30 more days."
+  description: "No recent activity. Will be closed unless there is new activity."
 
 - name: "lifecycle/frozen"
   color: "0e8a16"
@@ -140,19 +140,7 @@
 
 - name: "help wanted"
   color: "008672"
-  description: "Extra attention or outside contribution is welcome"
-
-- name: "duplicate"
-  color: "cfd3d7"
-  description: "This issue or PR already exists"
-
-- name: "invalid"
-  color: "e4e669"
-  description: "This doesn't seem right"
-
-- name: "wontfix"
-  color: "ffffff"
-  description: "This will not be worked on"
+  description: "Larger than a first issue; outside contribution is especially welcome"
 
 - name: "do-not-merge"
   color: "b60205"

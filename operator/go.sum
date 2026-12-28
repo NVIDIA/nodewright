@@ -141,10 +141,10 @@ github.com/monochromegane/go-gitignore v0.0.0-20200626010858-205db1a8cc00 h1:n6/
 github.com/monochromegane/go-gitignore v0.0.0-20200626010858-205db1a8cc00/go.mod h1:Pm3mSP3c5uWn86xMLZ5Sa7JB9GsEZySvHYXCTK4E9q4=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
-github.com/onsi/ginkgo/v2 v2.40.2 h1:qWcbcCGgut+374AZTtMeuQlyrbIALqsgQ/Mt07Ci0yI=
-github.com/onsi/ginkgo/v2 v2.40.2/go.mod h1:DT/+EFpB5qnMjbiNcNlC3JmV9eyevTF2S54dNGLOaAQ=
-github.com/onsi/gomega v1.47.2 h1:5DWkb1upvyGLIJ0dUJyhbhyY/GnuT3yrR4uYpmyRhLU=
-github.com/onsi/gomega v1.47.2/go.mod h1:1AlNjg7LlWHAPZ1sb4dQZajlE80od5Z2gJzxToZVsxk=
+github.com/onsi/ginkgo/v2 v2.40.3 h1:+P//YQWSxXAj/LJewl1pbdVN9PDIBfr/mTNxp8HEJX0=
+github.com/onsi/ginkgo/v2 v2.40.3/go.mod h1:DT/+EFpB5qnMjbiNcNlC3JmV9eyevTF2S54dNGLOaAQ=
+github.com/onsi/gomega v1.47.5 h1:e1cmco+NPQKOGXyXjHfuSIP7ZpBgRSm4g1QivrUjJT0=
+github.com/onsi/gomega v1.47.5/go.mod h1:1AlNjg7LlWHAPZ1sb4dQZajlE80od5Z2gJzxToZVsxk=
 github.com/pandatix/go-abnf v0.6.0 h1:Gg27skT9vWVrBpVdUjIt23tGAG8hBAn0K5fQGGGzs6g=
 github.com/pandatix/go-abnf v0.6.0/go.mod h1:AE0KD3/VNoCjGzc1gqetRKshbI4SYErXQ/8kPenR5mc=
 github.com/peterbourgon/diskv v2.0.1+incompatible h1:UBdAOUP5p4RWqPBg048CAvpKN+vxiaj6gdUUzhl4XmI=

@@ -144,4 +144,4 @@ For each NodeWright release, we test against all supported Kubernetes versions u
 
 This is a living document that will evolve as the project grows. Our current approach supports all actively maintained Kubernetes versions (the latest four minor versions) while providing reasonable predictability for users.
 
-For questions about Kubernetes support, please open an issue in our [GitHub repository](https://github.com/NVIDIA/skyhook).
+For questions about Kubernetes support, see [SUPPORT.md](../../SUPPORT.md#getting-help).

@@ -19,15 +19,16 @@
 # Automatically marks inactive issues/PRs as stale and eventually closes them.
 # This keeps the issue tracker focused on active work.
 #
-# Timelines (per DGXC OSS Policy):
-#   Issues: 90 days -> stale, 30 more days -> closed
-#   PRs:    30 days -> stale, 30 more days -> closed
+# Timelines:
+#   Issues: 90 days -> stale, 30 more days -> closed (per DGXC OSS Policy)
+#   PRs:    14 days -> stale, 7 more days -> closed
 #
 #   needs-info issues: 14 days -> stale, 14 more days -> closed (own job below)
 #
 # Exemptions:
 #   - lifecycle/frozen: Never goes stale (use for long-running or intentionally open issues)
 #   - good first issue: Kept open to stay available for newcomers
+#   - help wanted: Kept open to stay available for outside contributors
 #   - blocked: Waiting on something outside the issue, not abandoned
 #   - do-not-merge: PRs won't be closed
 
@@ -65,7 +66,7 @@ jobs:
           days-before-stale: 90
           stale-issue-label: 'lifecycle/stale'
           # needs-info issues run on the shorter clock in the needs-info job.
-          exempt-issue-labels: 'lifecycle/frozen,good first issue,blocked,needs-info'
+          exempt-issue-labels: 'lifecycle/frozen,good first issue,help wanted,blocked,needs-info'
 
           stale-pr-message: |
             This PR has been marked as stale due to 14 days of inactivity.
