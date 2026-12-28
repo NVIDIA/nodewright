@@ -209,8 +209,11 @@ webhook:
 
   ## kubectl image used by the maintenance jobs (webhook + skyhook cleanup
   ## pre-delete hooks and the selector-migration pre-upgrade hook). Pinned to a
-  ## maintained, versioned, multi-arch alpine/kubectl release; keep the tag in
-  ## skew with the supported Kubernetes range and bump per docs/contributing/release-process.md.
+  ## maintained, versioned, multi-arch alpine/kubectl release. The tag tracks a recent
+  ## release rather than the supported Kubernetes range, since the jobs only get and
+  ## delete resources. Renovate bumps the tag and the digest together, so keep the
+  ## three lines below together and in this order; to bump by hand, see
+  ## docs/contributing/release-process.md.
   ## Keep the registry host explicit: short-name-enforcing runtimes reject unqualified references.
   removalImage: docker.io/alpine/kubectl
   removalTag: 1.36.2

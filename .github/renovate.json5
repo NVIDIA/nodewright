@@ -50,6 +50,17 @@
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+_VERSION \\?= (?<currentValue>\\S+)",
       ],
     },
+    {
+      // The chart splits its kubectl image over three values. Matching them
+      // together moves the tag and the digest in one update, and the digest
+      // alone when the same tag is rebuilt. Quotes are optional. See #1181.
+      customType: "regex",
+      managerFilePatterns: ["/^chart/values\\.yaml$/"],
+      matchStrings: [
+        "removalImage: [\"']?docker\\.io/(?<depName>[^\\s\"']+)[\"']?\\s+removalTag: [\"']?(?<currentValue>[^\\s\"']+)[\"']?\\s+removalDigest: [\"']?(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      datasourceTemplate: "docker",
+    },
   ],
 
   packageRules: [
@@ -145,6 +156,15 @@
       // library groups.
       groupName: "build tools",
       matchManagers: ["custom.regex"],
+    },
+    {
+      // Shipped to chart users, so it gets its own PR. Must stay after the
+      // "build tools" rule, which matches every custom.regex dependency. No
+      // allowedVersions: the maintenance Jobs only get and delete resources.
+      groupName: "kubectl image",
+      matchManagers: ["custom.regex"],
+      matchFileNames: ["chart/values.yaml"],
+      addLabels: ["component/chart"],
     },
     {
       groupName: "kubernetes",

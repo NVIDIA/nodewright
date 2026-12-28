@@ -435,19 +435,18 @@ For a third-party image, use skopeo:
 Fetch the multi-arch (manifest list) digest (example for alpine/kubectl, used by the cleanup pre-delete jobs and the selector-migration pre-upgrade hook). The digest to pin is the sha256 of the raw manifest list:
 
 ```bash
-skopeo inspect --raw docker://docker.io/alpine/kubectl:1.36.2 | skopeo manifest-digest /dev/stdin
-# sha256:01d138ce994b684abc62d9cfdff44de42a4c8996dcc12626dd0193afc3fb5a95
-# pin that value (including the sha256: prefix) in chart/values.yaml
+skopeo inspect --raw docker://docker.io/alpine/kubectl:<tag> | skopeo manifest-digest /dev/stdin
+# pin the printed value (including the sha256: prefix) in chart/values.yaml
 ```
 
 Confirm it is a manifest list covering the platforms we ship (at least amd64 + arm64):
 
 ```bash
-skopeo inspect --raw docker://docker.io/alpine/kubectl:1.36.2 \
+skopeo inspect --raw docker://docker.io/alpine/kubectl:<tag> \
   | jq -r '.manifests[].platform | "\(.os)/\(.architecture)"'
 ```
 
-`alpine/kubectl` is a maintained, versioned, multi-arch image. These short-lived maintenance jobs only run `kubectl get`/`delete` on stable core/apps resources, where kubectl's version skew is a cosmetic warning rather than a functional break, so the tag tracks a recent maintained release for current base-image fixes. Bump it as the image is maintained.
+`alpine/kubectl` is a maintained, versioned, multi-arch image. These short-lived maintenance jobs only run `kubectl get`/`delete` on Secrets, Deployments, webhook configurations and NodeWright's own custom resources, where kubectl's version skew is a cosmetic warning rather than a functional break, so the tag tracks a recent maintained release for current base-image fixes instead of the supported Kubernetes range. Renovate opens a `kubectl image` pull request when a newer tag is published or the pinned tag is rebuilt; use the commands above to check its digest and platforms, or to bump the pin by hand.
 
 The maintenance-job kubectl image is pinned with `webhook.removalImage`, `removalTag` and `removalDigest` in `chart/values.yaml`. `skopeo inspect --raw` returns the manifest list itself, so `manifest-digest` of that output is the list digest.
 
