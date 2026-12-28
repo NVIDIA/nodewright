@@ -24,7 +24,18 @@ Maintainers, decision-making, and the process for becoming a maintainer are docu
 
 ### Issue priority
 
-Maintainers communicate an issue's priority with its **Priority** field (Urgent / High / Medium / Low), which they set in the issue sidebar during triage. Priority is never a label, and reporters do not set it; the issue forms do not ask for it.
+Maintainers set an issue's priority during triage, in the **Priority** field in the issue sidebar. Reporters do not set it, and the issue forms do not ask for it. GitHub shows that field only to members of the NVIDIA organization and repository collaborators, so a workflow copies it into a label everyone can see:
+
+| Priority field | Label | Meaning |
+| --- | --- | --- |
+| Urgent or High | `priority/P0` | Major functionality is broken with no workaround, or work the project needs next |
+| Medium | `priority/P1` | Something falls short but has limited impact or a workaround, or planned work that is not urgent |
+| Low | `priority/P2` | Minor impact, or work that would be nice to have |
+| Not set | None | No maintainer has decided the priority yet |
+
+The field is the only place priority is set. When a maintainer sets, changes or clears it, the [Issue Priority Label](.github/workflows/issue-priority.yaml) workflow updates the label shortly after. Do not add or remove a `priority/*` label by hand: that does not change the priority, and the workflow puts the label back. If a label is out of step with the field, a maintainer can run the workflow from the Actions tab with the issue's number, or with no number to sync every open issue.
+
+Priority says how much an issue matters, not whether work on it can start; that is its [state](#issue-states).
 
 Critical bugs and security vulnerabilities are prioritized, as [SUPPORT.md](SUPPORT.md#what-to-expect) says. Report a security vulnerability through [SECURITY.md](SECURITY.md) rather than an issue.
 
