@@ -2,6 +2,8 @@
 
 NodeWright is installed via Helm as an OCI artifact from GitHub Container Registry.
 
+For GitOps, follow [Installing with Argo CD](argocd.md) to configure webhook drift handling and NodeWright health before the first sync.
+
 ## Prerequisites
 
 - Kubernetes cluster (tested on v1.30+)
