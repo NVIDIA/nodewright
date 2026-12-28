@@ -24,7 +24,7 @@ env:
     value: bar
 ```
 
-Set the value for an enviroment variable from a secret
+Set the value for an environment variable from a secret
 ```yaml
 env:
   - name: DB_PASSWORD
