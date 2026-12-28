@@ -34,7 +34,6 @@ spec:
   - get:
       apiVersion: nodewright.nvidia.com/v1alpha1
       kind: NodeWright
-      name: runtime-required-delete
       format: yaml
   steps:
   - name: delete-before-completion
@@ -96,3 +95,326 @@ spec:
           kubectl taint node kind-worker2 test-block-delete- 2>/dev/null || true
           kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule- 2>/dev/null || true
           kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test- 2>/dev/null || true
+  - name: delete-with-cordon-after
+    description: Delete a NodeWright with runtimeRequiredCordonAfter that never completed on its node, and assert the taint goes without the cordon that a completed node would get
+    try:
+    - script:
+        content: |
+          ## remove annotation from last run
+          ../nodewright-cli reset runtime-required-delete-cordon --confirm 2>/dev/null || true
+          kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test=true --overwrite
+          kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule --overwrite
+          kubectl taint node kind-worker2 test-block-delete=true:NoSchedule --overwrite
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: skyhook-operator
+              app.kubernetes.io/created-by: skyhook-operator
+            name: runtime-required-delete-cordon
+          spec:
+            runtimeRequired: true
+            runtimeRequiredCordonAfter: true
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/runtime-required-delete-test: "true"
+            packages:
+              spencer:
+                version: "3.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_runtime-required-delete-cordon: blocked
+          spec:
+            (length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])): 1
+    - delete:
+        ref:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          name: runtime-required-delete-cordon
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            (annotations."nodewright.nvidia.com/runtimeRequiredCordon" == null): true
+          spec:
+            (length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])): 0
+            (!unschedulable): true
+    finally:
+    - script:
+        content: |
+          ## a failure here can leave the node cordoned
+          kubectl patch node kind-worker2 --type=merge \
+            -p '{"metadata":{"annotations":{"nodewright.nvidia.com/runtimeRequiredCordon":null}},"spec":{"unschedulable":false}}' \
+            2>/dev/null || true
+          kubectl taint node kind-worker2 test-block-delete- 2>/dev/null || true
+          kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule- 2>/dev/null || true
+          kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test- 2>/dev/null || true
+  - name: delete-one-of-two
+    description: Delete one of two runtime-required NodeWrights on a node, and assert the taint stays until the other completes there
+    try:
+    - script:
+        content: |
+          ## remove annotation from last run
+          ../nodewright-cli reset runtime-required-delete-first --confirm 2>/dev/null || true
+          ../nodewright-cli reset runtime-required-delete-second --confirm 2>/dev/null || true
+          kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test=true --overwrite
+          kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule --overwrite
+          kubectl taint node kind-worker2 test-block-delete=true:NoSchedule --overwrite
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: skyhook-operator
+              app.kubernetes.io/created-by: skyhook-operator
+            name: runtime-required-delete-first
+          spec:
+            runtimeRequired: true
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/runtime-required-delete-test: "true"
+            packages:
+              spencer:
+                version: "3.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: skyhook-operator
+              app.kubernetes.io/created-by: skyhook-operator
+            name: runtime-required-delete-second
+          spec:
+            runtimeRequired: true
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/runtime-required-delete-test: "true"
+            packages:
+              spencer:
+                version: "3.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                  - name: SLEEP_LEN
+                    value: "1"
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_runtime-required-delete-first: blocked
+              nodewright.nvidia.com/status_runtime-required-delete-second: blocked
+          spec:
+            (length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])): 1
+    - delete:
+        ref:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          name: runtime-required-delete-first
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_runtime-required-delete-second: blocked
+          spec:
+            (length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])): 1
+    - script:
+        content: |
+          ## lets the remaining NodeWright run and complete
+          kubectl taint node kind-worker2 test-block-delete-
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_runtime-required-delete-second: complete
+          spec:
+            (!taints || length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])==`0`): true
+    ## complete on the node, it would remove the taint the next step adds
+    - delete:
+        ref:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          name: runtime-required-delete-second
+    finally:
+    - script:
+        content: |
+          kubectl taint node kind-worker2 test-block-delete- 2>/dev/null || true
+          kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule- 2>/dev/null || true
+          kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test- 2>/dev/null || true
+  - name: delete-not-runtime-required
+    description: Delete a NodeWright that is not runtime-required, and assert the node keeps the runtime-required taint and the blocking taint
+    try:
+    - script:
+        content: |
+          ## remove annotation from last run
+          ../nodewright-cli reset runtime-required-delete-plain --confirm 2>/dev/null || true
+          kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test=true --overwrite
+          kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule --overwrite
+          kubectl taint node kind-worker2 test-block-delete=true:NoSchedule --overwrite
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: skyhook-operator
+              app.kubernetes.io/created-by: skyhook-operator
+            name: runtime-required-delete-plain
+          spec:
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/runtime-required-delete-test: "true"
+            packages:
+              spencer:
+                version: "3.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_runtime-required-delete-plain: blocked
+          spec:
+            (length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])): 1
+    - delete:
+        ref:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          name: runtime-required-delete-plain
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+          spec:
+            (length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])): 1
+            (length(taints[?key == 'test-block-delete'])): 1
+    finally:
+    - script:
+        content: |
+          kubectl taint node kind-worker2 test-block-delete- 2>/dev/null || true
+          kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule- 2>/dev/null || true
+          kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test- 2>/dev/null || true
+  - name: terminating-does-not-auto-taint
+    description: Hold a deleted autoTaintNewNodes NodeWright in Terminating with a pause and a pending uninstall, select a new node, and assert the node is not tainted
+    try:
+    - script:
+        content: |
+          ## remove annotation from last run
+          ../nodewright-cli reset runtime-required-delete-auto-taint --confirm 2>/dev/null || true
+          kubectl label node kind-worker nodewright.nvidia.com/runtime-required-delete-test=true --overwrite
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: skyhook-operator
+              app.kubernetes.io/created-by: skyhook-operator
+            name: runtime-required-delete-auto-taint
+          spec:
+            runtimeRequired: true
+            autoTaintNewNodes: true
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/runtime-required-delete-test: "true"
+            packages:
+              spencer:
+                version: "3.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                  - name: SLEEP_LEN
+                    value: "1"
+                uninstall:
+                  enabled: true
+                  apply: false
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker
+            labels:
+              nodewright.nvidia.com/status_runtime-required-delete-auto-taint: complete
+          spec:
+            (!taints || length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])==`0`): true
+    - script:
+        content: |
+          kubectl annotate nodewright runtime-required-delete-auto-taint nodewright.nvidia.com/pause=true --overwrite
+          kubectl delete nodewright runtime-required-delete-auto-taint --wait=false
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: runtime-required-delete-auto-taint
+            (deletionTimestamp != null): true
+          status:
+            (conditions[?type == 'DeletionBlocked']):
+            - status: "True"
+              reason: PausedWithPendingUninstall
+    - script:
+        content: |
+          set -e
+          ## only a node without any nodewright.nvidia.com/ annotation counts as new
+          annotations() {
+            kubectl get node kind-worker2 -o go-template='{{range $k, $v := .metadata.annotations}}{{$k}}{{"\n"}}{{end}}'
+          }
+          ## read into a variable first, so a failed read fails the step instead of looking like no annotations
+          found=$(annotations)
+          for key in $(echo "$found" | grep '^nodewright\.nvidia\.com/'); do
+            kubectl annotate node kind-worker2 "$key-"
+          done
+          left=$(annotations)
+          if echo "$left" | grep '^nodewright\.nvidia\.com/'; then
+            echo "kind-worker2 still has the annotations above, so it does not count as new"
+            exit 1
+          fi
+          kubectl label node kind-worker2 nodewright.nvidia.com/runtime-required-delete-test=true --overwrite
+    ## the operator auto-taints before it writes the paused status, so this status shows the
+    ## taint was considered and not applied
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            annotations:
+              nodewright.nvidia.com/status_runtime-required-delete-auto-taint: paused
+            (annotations."nodewright.nvidia.com/autoTaint_nodewright.nvidia.com" == null): true
+          spec:
+            (!taints || length(taints[?key == 'nodewright.nvidia.com' && effect == 'NoSchedule' && value == 'runtime-required'])==`0`): true
+    finally:
+    - script:
+        timeout: 120s
+        content: |
+          ## unpause so the uninstall runs and the NodeWright can go away
+          kubectl annotate nodewright runtime-required-delete-auto-taint nodewright.nvidia.com/pause- 2>/dev/null || true
+          kubectl delete nodewright runtime-required-delete-auto-taint --ignore-not-found --timeout=110s
+          status=$?
+          kubectl taint node kind-worker2 nodewright.nvidia.com=runtime-required:NoSchedule- 2>/dev/null || true
+          kubectl label node kind-worker kind-worker2 nodewright.nvidia.com/runtime-required-delete-test- 2>/dev/null || true
+          exit $status
