@@ -911,6 +911,9 @@ worth knowing before you hit them:
 - `drainConfig.timeout` or `drainConfig.gracePeriod` is negative.
 - `nodeSelectors` or `podNonInterruptLabels` is not a valid label selector.
 - `priority` is less than 1, or `sequencing` is not `node` or `all`.
+- `metadata.name` is longer than 50 characters: each NodeWright is part of the
+  per-Node annotation and label keys (`nodewright.nvidia.com/<key>_<name>`), and
+  Kubernetes caps the name part of a key at 63 characters.
 
 ### Package level
 

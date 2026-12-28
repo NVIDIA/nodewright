@@ -925,10 +925,55 @@ var (
 	}
 )
 
+// perNodeWrightKeyParts lists every fixed part that precedes the NodeWright
+// name in a per-NodeWright Node annotation or label key.
+var perNodeWrightKeyParts = []string{
+	NodeStateKeyPart,
+	NodeStatusKeyPart,
+	NodeVersionKeyPart,
+	NodeCordonKeyPart,
+	NodeDrainStartKeyPart,
+	NodeDrainBlockedKeyPart,
+}
+
+// PerNodeAnnotationKey returns the per-NodeWright Node annotation or label key
+// for part and a NodeWright name, e.g. METADATA_PREFIX + "/nodeState_" + name.
+func PerNodeAnnotationKey(part, name string) string {
+	return METADATA_PREFIX + "/" + part + name
+}
+
+// MaxNodeWrightNameLength returns the longest NodeWright name for which every
+// per-NodeWright annotation and label key fits Kubernetes' 63-character limit
+// on the key name part.
+func MaxNodeWrightNameLength() int {
+	longest := 0
+	for _, part := range perNodeWrightKeyParts {
+		if len(part) > longest {
+			longest = len(part)
+		}
+	}
+	return maxKeyNamePartLength - longest
+}
+
 type State string
 
 const (
 	METADATA_PREFIX string = "nodewright.nvidia.com"
+
+	// Fixed name parts of the per-NodeWright keys the operator writes on each
+	// Node, shaped METADATA_PREFIX + "/" + part + <nodewright-name>. Kubernetes
+	// limits the name part of an annotation or label key to 63 characters, so
+	// they bound the length of a NodeWright name.
+	NodeStateKeyPart        = "nodeState_"
+	NodeStatusKeyPart       = "status_"
+	NodeVersionKeyPart      = "version_"
+	NodeCordonKeyPart       = "cordon_"
+	NodeDrainStartKeyPart   = "drainStart_"
+	NodeDrainBlockedKeyPart = "drainBlocked_"
+
+	// maxKeyNamePartLength is Kubernetes' limit on the part of an annotation
+	// or label key after the "/".
+	maxKeyNamePartLength = 63
 
 	// The RuntimeRequiredCordonAnnotation annotation and cordon are applied to a node when RuntimeRequiredCordonAfter
 	// is true, a node completes all runtime-required NodeWrights, and the runtime-required taint is present.

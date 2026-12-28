@@ -237,6 +237,16 @@ func validateResourceOverrides(name string, res *ResourceRequirements) error {
 
 func (r *NodeWright) Validate() error {
 
+	// The per-Node keys carry the NodeWright name, and Kubernetes caps the name
+	// part of a key at 63 characters. Fail fast here rather than when the first
+	// Node write is rejected.
+	if limit := MaxNodeWrightNameLength(); len(r.Name) > limit {
+		return fmt.Errorf(
+			"name [%s] is too long: a NodeWright name must be %d characters or fewer so the per-Node keys (e.g. %s) fit Kubernetes' 63-character limit",
+			r.Name, limit, PerNodeAnnotationKey(NodeDrainBlockedKeyPart, r.Name),
+		)
+	}
+
 	if err := r.Spec.InterruptionBudget.Validate(); err != nil {
 		return fmt.Errorf("interruption budget: %w", err)
 	}

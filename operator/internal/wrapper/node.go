@@ -134,7 +134,7 @@ type SkyhookNodeOnly interface {
 var _ SkyhookNode = &skyhookNode{}
 
 const (
-	cordonAnnotationPrefix = v1alpha1.METADATA_PREFIX + "/cordon_"
+	cordonAnnotationPrefix = v1alpha1.METADATA_PREFIX + "/" + v1alpha1.NodeCordonKeyPart
 
 	// The node-condition types UpdateCondition writes, as the trailing segment of
 	// "<prefix>/<skyhookName>/<type>". Named because the 0.18.0 migration shim has to
@@ -205,14 +205,14 @@ type skyhookNode struct {
 }
 
 func (node *skyhookNode) drainStartAnnotationKey() string {
-	return fmt.Sprintf("%s/drainStart_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)
+	return v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeDrainStartKeyPart, node.skyhookName)
 }
 
 func (node *skyhookNode) drainBlockedAnnotationKey() string {
-	return fmt.Sprintf("%s/drainBlocked_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)
+	return v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeDrainBlockedKeyPart, node.skyhookName)
 }
 
-const statusPrefix = "status_"
+const statusPrefix = v1alpha1.NodeStatusKeyPart
 
 // statusMetadataKey is the key of both the node status annotation and its mirrored label:
 // SetStatus writes them as one unit and Reset removes them as one unit.
@@ -310,7 +310,7 @@ func (node *skyhookNode) State() (v1alpha1.NodeState, error) {
 	if node == nil {
 		return nil, nil
 	}
-	s, ok := node.Annotations[fmt.Sprintf("%s/nodeState_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)]
+	s, ok := node.Annotations[v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeStateKeyPart, node.skyhookName)]
 	if !ok {
 		return nil, nil
 	}
@@ -350,13 +350,13 @@ func (node *skyhookNode) SetVersion() {
 		node.Annotations = map[string]string{}
 	}
 
-	node.Annotations[fmt.Sprintf("%s/version_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)] = version.VERSION
+	node.Annotations[v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeVersionKeyPart, node.skyhookName)] = version.VERSION
 	node.updated = true
 }
 
 // GetVersion returns the operator version stored in the node's annotations for this Skyhook.
 func (node *skyhookNode) GetVersion() string {
-	version, ok := node.Annotations[fmt.Sprintf("%s/version_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)]
+	version, ok := node.Annotations[v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeVersionKeyPart, node.skyhookName)]
 	if !ok {
 		return ""
 	}
@@ -421,9 +421,9 @@ func (node *skyhookNode) SetState(state v1alpha1.NodeState) error {
 		node.Annotations = map[string]string{}
 	}
 
-	s, ok := node.Annotations[fmt.Sprintf("%s/nodeState_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)]
+	s, ok := node.Annotations[v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeStateKeyPart, node.skyhookName)]
 	if !ok || s != string(data) {
-		node.Annotations[fmt.Sprintf("%s/nodeState_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)] = string(data)
+		node.Annotations[v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeStateKeyPart, node.skyhookName)] = string(data)
 		node.nodeState = state
 		node.updated = true
 	}
@@ -789,9 +789,9 @@ func (node *skyhookNode) Reset() {
 	// strand the node cordoned. The reapply releases it on completion.
 	delete(node.Annotations, node.drainStartAnnotationKey())
 	delete(node.Annotations, node.drainBlockedAnnotationKey())
-	delete(node.Annotations, fmt.Sprintf("%s/nodeState_%s", v1alpha1.METADATA_PREFIX, node.skyhookName))
+	delete(node.Annotations, v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeStateKeyPart, node.skyhookName))
 	delete(node.Annotations, statusMetadataKey(node.skyhookName))
-	delete(node.Annotations, fmt.Sprintf("%s/version_%s", v1alpha1.METADATA_PREFIX, node.skyhookName))
+	delete(node.Annotations, v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeVersionKeyPart, node.skyhookName))
 
 	delete(node.Labels, statusMetadataKey(node.skyhookName))
 
@@ -879,8 +879,8 @@ func (node *skyhookNode) UpdateCondition() {
 func (node *skyhookNode) CleanupSCRMetadata() {
 	prefix := fmt.Sprintf("%s/", v1alpha1.METADATA_PREFIX)
 	suffix := fmt.Sprintf("_%s", node.skyhookName)
-	nodeStateKey := fmt.Sprintf("%s/nodeState_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)
-	versionKey := fmt.Sprintf("%s/version_%s", v1alpha1.METADATA_PREFIX, node.skyhookName)
+	nodeStateKey := v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeStateKeyPart, node.skyhookName)
+	versionKey := v1alpha1.PerNodeAnnotationKey(v1alpha1.NodeVersionKeyPart, node.skyhookName)
 
 	// Preserve only when we actually parsed a non-empty state. A decode error
 	// or an empty map both mean there's nothing meaningful to keep, so the
