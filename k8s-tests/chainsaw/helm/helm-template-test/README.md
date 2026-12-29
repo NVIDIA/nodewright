@@ -36,6 +36,8 @@ These tests validate that the Helm chart templates render correctly under variou
 8. **host-network-enabled** -- `useHostNetwork: true` renders `hostNetwork: true` in the Deployment
 9. **metrics-binding-disabled-by-default** -- Prometheus ClusterRoleBinding is absent by default
 10. **metrics-binding-enabled** -- `metrics.addServiceAccountBinding: true` renders the binding
+11. **service-monitor-disabled-by-default** -- the ServiceMonitor is absent by default
+12. **service-monitor-enabled** -- `metrics.serviceMonitor.enabled: true` renders a ServiceMonitor with the extra labels, whose selector and port match the metrics Service and not the webhook Service, and whose relabeling drops a Service with the same labels but another name
 
 ### Cleanup Job Scheduling Parity
 
