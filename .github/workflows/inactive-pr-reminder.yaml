@@ -49,7 +49,7 @@ jobs:
           script: |
             const now = new Date();
             const msPerDay = 86400000;
-            const skipLabels = ['lifecycle/frozen', 'do-not-merge'];
+            const skipLabels = ['lifecycle/frozen', 'do-not-merge', 'competing-pr'];
             const isBot = (user) => user?.type === 'Bot';
             // Latest of a list of ISO timestamps, in ms; 0 when there are none.
             const latest = (dates) => Math.max(0, ...dates.map(d => Date.parse(d) || 0));
