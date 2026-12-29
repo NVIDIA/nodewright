@@ -1,7 +1,9 @@
 {{- if (.Values.metrics.serviceMonitor).enabled }}
 {{- /* Prometheus sends its bearer token to every Service this selects, without
        verifying the certificate. Keep the selector on the metrics Service, and
-       leave namespaceSelector unset so only the release namespace is searched. */}}
+       leave namespaceSelector unset so only the release namespace is searched.
+       Any Service can carry the selected labels, so the relabeling also drops
+       targets whose Service name is not the metrics Service's. */}}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -24,6 +26,10 @@ spec:
     bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
     tlsConfig:
       insecureSkipVerify: true
+    relabelings:
+    - action: keep
+      sourceLabels: [__meta_kubernetes_service_name]
+      regex: {{ include "chart.fullname" . }}-controller-manager-metrics-service
   selector:
     matchLabels:
       app.kubernetes.io/component: metrics
