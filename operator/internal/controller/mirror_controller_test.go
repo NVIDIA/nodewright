@@ -50,11 +50,11 @@ var _ = Describe("Mirror controller", func() {
 		SetDefaultConsistentlyDuration(100 * time.Millisecond)
 	})
 
-	newLegacySkyhook := func(name string, percent int) *v1alpha1.Skyhook {
+	newLegacySkyhook := func(name string) *v1alpha1.Skyhook {
 		return &v1alpha1.Skyhook{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: v1alpha1.SkyhookSpec{
-				InterruptionBudget: v1alpha1.InterruptionBudget{Percent: ptr[int](percent)},
+				InterruptionBudget: v1alpha1.InterruptionBudget{Percent: ptr[int](25)},
 				Packages: v1alpha1.Packages{
 					"test-package": v1alpha1.Package{
 						PackageRef: v1alpha1.PackageRef{Name: "test-package", Version: "1.0.0"},
@@ -112,7 +112,7 @@ var _ = Describe("Mirror controller", func() {
 
 	Context("Skyhook -> NodeWright", func() {
 		It("backs off from a corrected canonical target after cyclic legacy admission fails", func() {
-			legacy := newLegacySkyhook("mirror-cycle-recovery", 25)
+			legacy := newLegacySkyhook("mirror-cycle-recovery")
 			legacy.Spec.Packages = v1alpha1.Packages{
 				"pkg-a": {PackageRef: v1alpha1.PackageRef{Name: "pkg-a", Version: "1.2.3"}, Image: "example/a", DependsOn: map[string]string{"pkg-b": "2.1.4"}},
 				"pkg-b": {PackageRef: v1alpha1.PackageRef{Name: "pkg-b", Version: "2.1.4"}, Image: "example/b", DependsOn: map[string]string{"pkg-a": "1.2.3"}},
@@ -162,7 +162,7 @@ var _ = Describe("Mirror controller", func() {
 
 		It("mirrors a new legacy Skyhook into a stamped NodeWright with equal spec", func() {
 			name := "mirror-basic"
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 			DeferCleanup(deleteLegacyAndMirror, legacy)
 
@@ -196,7 +196,7 @@ var _ = Describe("Mirror controller", func() {
 			Expect(k8sClient.Create(ctx, userNW)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, userNW) })
 
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 			DeferCleanup(deleteLegacyAndMirror, legacy)
 
@@ -212,7 +212,7 @@ var _ = Describe("Mirror controller", func() {
 
 		It("propagates legacy spec updates and advances the generation stamp", func() {
 			name := "mirror-update"
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 			DeferCleanup(deleteLegacyAndMirror, legacy)
 
@@ -236,7 +236,7 @@ var _ = Describe("Mirror controller", func() {
 
 		It("does not rewrite the target in steady state", func() {
 			name := "mirror-steady"
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 			DeferCleanup(deleteLegacyAndMirror, legacy)
 
@@ -258,7 +258,7 @@ var _ = Describe("Mirror controller", func() {
 
 		It("does not delete the mirrored target when the legacy object is deleted", func() {
 			name := "mirror-nodelete"
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 			DeferCleanup(deleteLegacyAndMirror, legacy)
 
@@ -278,7 +278,7 @@ var _ = Describe("Mirror controller", func() {
 
 		It("recreates a mirror-owned target deleted out-of-band (target watch)", func() {
 			name := "mirror-target-readd"
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 			DeferCleanup(deleteLegacyAndMirror, legacy)
 
@@ -306,7 +306,7 @@ var _ = Describe("Mirror controller", func() {
 
 		It("strips the stranded legacy finalizer so a deleted legacy Skyhook can be reaped", func() {
 			name := "mirror-finalizer"
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			// The pre-rename operator stamped this finalizer; the post-rename operator
 			// only manages a finalizer on NodeWright, so without the mirror removing it
 			// the delete would block forever.
@@ -328,7 +328,7 @@ var _ = Describe("Mirror controller", func() {
 
 		It("preserves target-only control annotations (pause) across a re-sync", func() {
 			name := "mirror-pause"
-			legacy := newLegacySkyhook(name, 25)
+			legacy := newLegacySkyhook(name)
 			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 			DeferCleanup(deleteLegacyAndMirror, legacy)
 

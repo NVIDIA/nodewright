@@ -271,29 +271,3 @@ spec:
             nodeStatus:
               (values(@)):
                 - complete
-    - assert:
-        ## node-meta configmap
-        resource:
-          kind: ConfigMap
-          apiVersion: v1
-          metadata:
-            namespace: nodewright
-            labels:
-              nodewright.nvidia.com/skyhook-node-meta: interrupt-grouping
-            ownerReferences:
-            - apiVersion: nodewright.nvidia.com/v1alpha1
-              blockOwnerDeletion: true
-              controller: true
-              kind: NodeWright
-              name: interrupt-grouping
-          data:
-            (length(@)): 3
-            labels.json:
-              (contains(@, 'nodewright.nvidia.com/test-node')): true
-              (contains(@, 'nodewright.nvidia.com/status_interrupt-grouping')): true
-            annotations.json:
-              (contains(@, 'nodewright.nvidia.com/status_interrupt-grouping')): true
-              (contains(@, 'nodewright.nvidia.com/nodeState_interrupt-grouping')): true
-            packages.json:
-              (contains(@, '"agentVersion"')): true
-              (contains(@, '"dax"')): true

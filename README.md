@@ -48,9 +48,9 @@ NodeWright works in any Kubernetes environment (self-managed, on-prem, cloud) an
 ## Key Features
 
 - **Interruption Budget:** percent of nodes or count
-- **Node Selectors:** selectors for which nodes to apply too (node labels)
+- **Node Selectors:** selectors for which nodes to apply to (node labels)
 - **Pod Non Interrupt Labels:**  labels for pods to **never** interrupt
-- **Package Interrupt:** service (containerd, cron, any thing systemd), or reboot
+- **Package Interrupt:** service (containerd, cron, anything systemd), or reboot
 - **Additional Tolerations:**  are tolerations added to the packages
 - [**Runtime Required**](docs/user-guide/runtime-required.md): requires node to come into the cluster with a taint, and will do work prior to removing custom taint.
 - **Resource Management:** NodeWright uses Kubernetes [LimitRange](https://kubernetes.io/docs/concepts/policy/limit-range/) to set default CPU and memory requests/limits for all containers in its namespace. You can override these defaults per-package in your NodeWright CR. Strict validation is enforced: if you set any resource override, you must set all four fields (cpuRequest, cpuLimit, memoryRequest, memoryLimit), and limits must be >= requests. See [docs/operations/resource-management.md](docs/operations/resource-management.md) for details and examples.
@@ -210,8 +210,7 @@ Please report security vulnerabilities through [NVIDIA's Security Vulnerability 
 
 - **Support Level:** Maintained
 - **How to get help:** [GitHub Issues](https://github.com/NVIDIA/nodewright/issues)
-- **Questions:** [GitHub Discussions](https://github.com/NVIDIA/nodewright/discussions)
-- **Chat:** [Join the DSX AI Factory Slack](https://inviter.co/dsx-ai-factory), then open the [#nodewright channel](https://dsx-ai-factory.slack.com/archives/C0CF3B0Q64V).
+- **Questions:** [Join the DSX AI Factory Slack](https://inviter.co/dsx-ai-factory), then open the [#nodewright channel](https://dsx-ai-factory.slack.com/archives/C0CF3B0Q64V).
 - See [SUPPORT.md](SUPPORT.md) for more details.
 
 ## License

@@ -159,6 +159,11 @@ spec:
             value: "1h"
           - name: JOB_BACKOFF_LIMIT
             value: "3"
+          # "true" keeps a <nodewright>-<node>-metadata ConfigMap per node and mounts
+          # it into package pods at /skyhook-package/node-metadata. "false" writes
+          # and mounts none, and deletes the ones an earlier operator wrote.
+          - name: NODE_METADATA_CONFIGMAPS
+            value: "false"
           # MIGRATION-SHIM: keep the deprecated skyhook_* metric series exported
           # alongside nodewright_* so existing dashboards and alerts survive the
           # rename. "false" exports only nodewright_*. Remove with the legacy group

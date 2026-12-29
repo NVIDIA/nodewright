@@ -5,6 +5,16 @@ For the full commit-level log see CHANGELOG.md.
 
 ## Unreleased
 
+### Upgrade Notes
+
+- **Deleting a NodeWright now removes its Node conditions, but conditions left by earlier deletions stay** ([#983](https://github.com/NVIDIA/nodewright/issues/983)). Phase 3 cleanup now removes `nodewright.nvidia.com/<name>/NotReady` and `nodewright.nvidia.com/<name>/Erroring` from every node the deleted NodeWright selects. Before this release it dropped them in memory but saved the Node with a patch the apiserver ignores for `.status`, so both stayed on every such node with their last values after any delete, and node-health tooling kept reporting a NodeWright that no longer existed. The upgrade does not remove conditions left by NodeWrights deleted under v0.22.0 or earlier, because nothing tracks those nodes for them any more. **After upgrading**, find and remove them as described in [Removing leftover Node conditions by hand](../docs/architecture/operator-status.md#removing-leftover-node-conditions-by-hand).
+
+### Behavior Changes
+
+- **The per-node metadata ConfigMaps are now off by default, and upgrading deletes them.** The operator used to keep a `<nodewright>-<node>-metadata` ConfigMap for each node a NodeWright selects and mount it into every package pod at `/skyhook-package/node-metadata`, so a script could read the node's labels and annotations and the NodeWright's packages at `${SKYHOOK_DIR}/node-metadata/`. Nothing in NodeWright reads those files, and on a large cluster they are most of its ConfigMaps, all held in the operator's cache. The operator now writes and mounts none, and before each stage that runs a package's scripts it removes the `node-metadata/` an earlier stage copied into the package's directory on the node, so no script reads a stale copy. After the upgrade it deletes the ConfigMaps it wrote, including the pre-rename ones a Skyhook migration adopted, which go a reconcile or two after the upgrade whatever `LEGACY_CLEANUP_DELAY` is. A rollback to the pre-rename operator still works, since it writes each one again before it starts a pod that mounts it. The operator keeps any that an unfinished Job still references until that Job finishes, and a paused NodeWright's until it is resumed. **You will notice this if** a package of yours reads `${SKYHOOK_DIR}/node-metadata/`: the directory is no longer there. Set `NODE_METADATA_CONFIGMAPS=true` (chart: `controllerManager.manager.env.nodeMetadataConfigMaps: "true"`) before upgrading to keep them. See [Side-loading](../docs/architecture/lifecycle.md#side-loading-what-a-script-can-actually-see).
+
+- **A node whose package failed reads `erroring` again once a pause, disable, block or ordering wait ends, and counts as failed for its batch meanwhile** ([#1063](https://github.com/NVIDIA/nodewright/issues/1063)). It used to come back `waiting`, which dropped it from its batch's failure count, so a `resume` or `enable` let a rollout stopped by its failure threshold carry on without running the failed stage again. A package that fails for good while its node is hidden now counts as failed too, including a stage whose Job the operator deletes itself after a spec edit while paused or an `AGENT_IMAGE` change on upgrade, and it can stop the compartment. See [Recovering from a failure that happened while a node was hidden](../docs/user-guide/deployment-policy.md#recovering-from-a-failure-that-happened-while-a-node-was-hidden) for how to recover. On upgrade, a failed node that is hidden at that moment was already dropped from its batch's count by the old operator, so the first reconcile scores that failure once more; like any failed batch, it can stop the compartment, and the same recovery applies.
+
 ## operator/v0.22.0 - 2026-11-25
 
 ### Upgrade Notes
@@ -253,7 +263,7 @@ For the full commit-level log see CHANGELOG.md.
   were compiled-in constants, which made renaming them in the chart a hard error on
   the running operator: it stayed un-Ready, kept the webhook bootstrap lease, and
   wedged the rolling update (see
-  [docs/designs/webhook-bootstrap-lease.md](../docs/designs/webhook-bootstrap-lease.md)).
+  [docs/designs/002-webhook-bootstrap-lease.md](../docs/designs/002-webhook-bootstrap-lease.md)).
   The chart applies the label; a chart that does not is unsupported. The
   now-vestigial `webhookValidatingWebhookConfiguration` /
   `webhookMutatingWebhookConfiguration` builders were removed with the constants,

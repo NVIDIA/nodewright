@@ -23,8 +23,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/NVIDIA/nodewright/operator/api/nodewright/v1alpha1"
@@ -43,6 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -154,12 +157,65 @@ func ownedJob() predicate.Predicate {
 // workers at once, so a node's Jobs reconcile serially while different nodes run in parallel.
 // That matters because patchNodeState locks on the whole Node's resourceVersion, so any two
 // concurrent patches to one Node conflict.
+//
+// Node state is an input too: every write is gated on the package's entry being open at the Job's
+// stage, and ApplyPackage creates the Job before the heavy pass saves that entry. A Job event that
+// lands first writes nothing, so a node-state change re-enqueues the node's pending Jobs.
 func (r *JobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("job").
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(jobToNodeKey), builder.WithPredicates(ownedJob())).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.nodeToJobKeys), builder.WithPredicates(nodeStateChanged())).
 		WithOptions(controller.Options{MaxConcurrentReconciles: jobReconcileConcurrency}).
 		Complete(r)
+}
+
+// nodeStateChanged admits only a Node update that changes some nodewright.nvidia.com/nodeState_*
+// annotation. Create is left out: the Jobs informer's own initial list already enqueues every node
+// with a Job.
+func nodeStateChanged() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return !maps.Equal(nodeStateAnnotations(e.ObjectOld), nodeStateAnnotations(e.ObjectNew))
+		},
+	}
+}
+
+func nodeStateAnnotations(o client.Object) map[string]string {
+	prefix := nodeStateAnnotationKey("")
+	out := map[string]string{}
+	for k, v := range o.GetAnnotations() {
+		if strings.HasPrefix(k, prefix) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// nodeToJobKeys keys a Node the way jobToNodeKey keys its Jobs, once per namespace holding a Job
+// still to reconcile there, so a node with none costs no pass.
+func (r *JobReconciler) nodeToJobKeys(ctx context.Context, o client.Object) []reconcile.Request {
+	list, err := r.dal.GetJobs(ctx, client.MatchingFields{indexJobNode: nodeLabelValue(o.GetName())},
+		client.MatchingLabels{jobNodeLabel: nodeLabelValue(o.GetName())})
+	if err != nil {
+		log.FromContext(ctx).WithName("job-reconcile").Error(err, "listing jobs for node state change", "node", o.GetName())
+		return nil
+	}
+	if list == nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		job := &list.Items[i]
+		key := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: job.Namespace, Name: o.GetName()}}
+		if jobPending(job, o.GetName()) && !slices.Contains(requests, key) {
+			requests = append(requests, key)
+		}
+	}
+	return requests
 }
 
 // jobToNodeKey keys on the pod template's nodeName rather than the node label, which is a hash
@@ -220,12 +276,18 @@ func (r *JobReconciler) unprocessedJobsForNode(ctx context.Context, namespace, n
 	var jobs []*batchv1.Job
 	for i := range list.Items {
 		job := &list.Items[i]
-		// The label can be a shared hash, so the pod template's nodeName decides.
-		if jobNodeName(job) == nodeName && !jobProcessed(job) && job.DeletionTimestamp == nil {
+		if jobPending(job, nodeName) {
 			jobs = append(jobs, job)
 		}
 	}
 	return jobs, nil
+}
+
+// jobPending reports whether a package Job listed by its node label still needs reconciling on
+// nodeName. The label can be a shared hash, so the pod template's nodeName decides.
+func jobPending(job *batchv1.Job, nodeName string) bool {
+	return labels.Set(job.Labels).Has(nameLabel) && jobNodeName(job) == nodeName && !jobProcessed(job) &&
+		job.DeletionTimestamp == nil
 }
 
 // JobReconcile records the outcome of a package/interrupt stage Job into node state,
@@ -400,18 +462,23 @@ func entryOpenAtStage(state v1alpha1.NodeState, pkg *PackageSkyhook) bool {
 // apiserver only on retry keeps the hot path cached while letting the read-modify-write actually
 // converge; without it the conflict escapes to the workqueue and only a requeue clears it.
 func patchNodeState(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, mutate func(*corev1.Node) (bool, error)) error {
-	return patchNodeStateFrom(ctx, d, uncached, c, nodeName, 0, mutate)
+	_, err := patchNodeStateFrom(ctx, d, uncached, c, nodeName, 0, mutate)
+	return err
 }
 
 // patchNodeStateUncached is patchNodeState with the first read from the apiserver too, for a mutate
 // that must see a write the informer may not have delivered yet: one that finds nothing to change
 // sends no patch, so no conflict would ever trigger the uncached retry.
 func patchNodeStateUncached(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, mutate func(*corev1.Node) (bool, error)) error {
-	return patchNodeStateFrom(ctx, d, uncached, c, nodeName, 1, mutate)
+	_, err := patchNodeStateFrom(ctx, d, uncached, c, nodeName, 1, mutate)
+	return err
 }
 
-func patchNodeStateFrom(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, attempt int, mutate func(*corev1.Node) (bool, error)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+// patchNodeStateFrom also reports whether a patch landed. What mutate decided on an attempt that
+// lost a conflict says nothing about that: the retry can find the node gone, or nothing to change.
+func patchNodeStateFrom(ctx context.Context, d dal.DAL, uncached client.Reader, c client.Client, nodeName string, attempt int, mutate func(*corev1.Node) (bool, error)) (bool, error) {
+	patched := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		node, err := readForPatch(ctx, func() (*corev1.Node, error) { return d.GetNode(ctx, nodeName) },
 			uncached, types.NamespacedName{Name: nodeName}, attempt)
 		attempt++
@@ -427,8 +494,13 @@ func patchNodeStateFrom(ctx context.Context, d dal.DAL, uncached client.Reader, 
 		if err != nil || !changed {
 			return err
 		}
-		return c.Patch(ctx, node, patch)
+		if err := c.Patch(ctx, node, patch); err != nil {
+			return err
+		}
+		patched = true
+		return nil
 	})
+	return patched, err
 }
 
 // readForPatch is the read half of a read-modify-write under RetryOnConflict: attempt 0 is served

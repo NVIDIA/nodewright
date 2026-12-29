@@ -191,14 +191,34 @@ When a parameter is omitted, the operator applies the default in the table above
 
 ### What counts as a failure
 
-- A **node** counts as failed when its Status is `erroring` at the point the batch is evaluated. See [Operator Status](../architecture/operator-status.md) for how a node's Status is derived.
+- A **node** counts as failed when its Status is `erroring` at the point the batch is evaluated, or when one of its packages failed and it reads `paused`, `disabled`, `blocked` or `waiting` for now (see below). See [Operator Status](../architecture/operator-status.md) for how a node's Status is derived.
 - A **batch** counts as failed when the percentage of its **non-blocked** nodes that completed successfully falls below `batchThreshold`. With `batchThreshold: 100`, one erroring node fails the whole batch.
-- **Blocked nodes are excluded from the score, not counted against it.** The denominator is the batch's completed plus failed nodes, so a batch of 9 completed and 1 blocked scores 100%, not 90%. If every node in a batch is `blocked`, for example by a taint the NodeWright does not tolerate, the batch is not evaluated at all and the operator waits for those nodes to unblock.
+- **Blocked nodes are excluded from the score, not counted against it.** The denominator is the batch's completed plus failed nodes, so a batch of 9 completed and 1 blocked scores 100%, not 90%. If every node in a batch is `blocked`, for example by a taint the NodeWright does not tolerate, the batch is not evaluated at all and the operator waits for those nodes to unblock. A blocked node with a failed package still counts as failed; see the next points.
 - **Blocked nodes do hold back rollout progress.** The progress percentage that `safetyLimit` is compared against is completed plus failed nodes over every node in the compartment, and blocked nodes sit in the denominator without ever advancing the numerator. A compartment with enough permanently blocked nodes can therefore never reach its `safetyLimit`.
-- A batch is evaluated **once it finishes**, not the moment a node starts erroring. Nodes already admitted to the batch run to completion first, so stopping happens at batch granularity and never mid-batch.
+- A batch is evaluated **once it finishes**, not the moment a node starts erroring. Nodes already admitted to the batch run to completion first, so stopping happens at batch granularity and never mid-batch. That includes a node whose package Job is still running, or whose failure is still being recorded, while it reads `paused`, `disabled` or `waiting`: the batch waits for that Job. An ignored or untolerated node reads `blocked` and holds no slot in the batch, so the batch does not wait for its Job.
 - **A failing interrupt holds its batch until its Job fails.** Its node reads `in_progress`, not `erroring`, until the interrupt has failed again after `JOB_BACKOFF_LIMIT` restarts, or, for a reboot, until its Job's deadline; a failing reboot with no deadline never counts as failed. See [A failing interrupt](custom-resource.md#a-failing-interrupt).
+- **A failed node keeps counting as failed while it reads another status.** While the NodeWright is paused or disabled, the node is blocked, or `sequencing: node` holds it at `waiting` for a higher-priority NodeWright, a node with a package whose State reads `erroring` still counts toward its batch as failed, so when it reads `erroring` again the failure is not scored a second time. A package that fails while the node reads one of those statuses counts once, as soon as no Job is retrying it. A node that reads `erroring` only because a drain timed out has no failed package, so it does not count while it reads one of those statuses.
 - Stopping applies to **the compartment that failed**, not the entire NodeWright. Other compartments continue rolling out.
 - A stopped compartment stays stopped until its batch state is reset. See [Batch State Reset](#batch-state-reset).
+
+#### Recovering from a failure that happened while a node was hidden
+
+A package can fail for good while its node reads `paused`, `disabled`, `blocked` or `waiting`. That includes a stage whose Job the operator deletes itself, after a spec edit while the NodeWright is paused or an `AGENT_IMAGE` change on upgrade: its entry is left `erroring` with no Job. Either way the node counts as failed, and its batch can stop the compartment.
+
+Fix the package, then reset the batch state:
+
+```bash
+kubectl nodewright deployment-policy reset <name> --confirm
+```
+
+The reset counts the compartment's nodes from the start, so the next reconcile scores the failed node again, as part of the first batch. With `failureThreshold` above 1 that leaves the compartment running, and the failed stage runs again with a fresh Job. With `failureThreshold: 1` it can stop the compartment again. Then clear the node's state for the NodeWright first, and reset the batch state after it:
+
+```bash
+kubectl nodewright node reset <node> --nodewright <name> --confirm
+kubectl nodewright deployment-policy reset <name> --confirm
+```
+
+The node then runs all of the NodeWright's packages again from the start, interrupts included. `--clear-stale-erroring` does not help here: it leaves a node alone while a package on it reads `erroring`.
 
 ### Safety Limit Behavior
 
@@ -380,7 +400,12 @@ checkpoint changes only up to the terminal outcomes that the membership churn ca
 explain. Any residual genuine progress is evaluated in the same reconciliation pass,
 so one pass can both rebaseline for churn and advance a completed batch. A returning
 terminal node with no trustworthy prior observation, including after pause or disable,
-is treated as already terminal rather than as new batch progress. If only one outcome
+is treated as already terminal rather than as new batch progress. Failures are the
+exception, because a batch keeps counting a failed node while a status the operator
+imposes hides it (see [What counts as a failure](#what-counts-as-a-failure)): a node whose
+package failed since the last pass is new batch progress, even if it is hidden again, and
+a failed node that read `blocked` or `waiting` at the last pass is held as already
+counted. If only one outcome
 count later moves backwards, for example when a node recovers from `Erroring` to
 `Complete`, only that checkpoint is corrected so positive progress in the other outcome
 is still evaluated.

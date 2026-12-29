@@ -27,12 +27,12 @@ This document provides concise definitions for the status, state, stage, and con
 | Status | Definition |
 |--------|------------|
 | `complete`    | All operations have finished successfully |
-| `blocked`     | Operations are prevented from proceeding due to taint toleration issues or the `nodewright.nvidia.com/ignore` label. A node blocked this way reports `blocked` even while ordering would otherwise hold it at `waiting`, and returns to `waiting` once the taint or label is removed |
+| `blocked`     | Operations are prevented from proceeding due to taint toleration issues or the `nodewright.nvidia.com/ignore` label. A node blocked this way reports `blocked` even while ordering would otherwise hold it at `waiting`, and returns to `waiting` once the taint or label is removed, or to `erroring` if a stage on it had failed (see `erroring`) |
 | `waiting`     | Queued for execution but not yet started |
 | `disabled`    | Execution is disabled but will continue for other NodeWrights |
 | `paused`      | Execution is paused for this and all other NodeWrights supposed to be executed after this one |
 | `in_progress` | Currently executing operations |
-| `erroring`    | A stage failed, because its Job ran out of retries or timed out, or a drain timed out. An attempt that fails and is still being retried shows only on the package's State (below), so a package whose retry succeeds never marks the node `erroring`. A failing interrupt's node reads `in_progress` until the interrupt fails again with its container's restart count at `JOB_BACKOFF_LIMIT`, or, for a reboot, whose restarts are never counted, until its Job's deadline; see [A failing interrupt](../user-guide/custom-resource.md#a-failing-interrupt) |
+| `erroring`    | A stage failed, because its Job ran out of retries or timed out, or a drain timed out. An attempt that fails and is still being retried shows only on the package's State (below), so a package whose retry succeeds never marks the node `erroring`. While the NodeWright is paused or disabled, the node is blocked, or `sequencing: node` holds it at `waiting` for a higher-priority NodeWright, the node reads that status instead; once all of those end, it reads `erroring` again if one of the NodeWright's current packages is still `erroring` on it and no Job is retrying that package. Under `sequencing: all` only the NodeWright reads `waiting`, so a node with a failed package keeps reading `erroring` while it waits. Its batch counts such a node as failed throughout, so the failure is not scored twice (see [What counts as a failure](../user-guide/deployment-policy.md#what-counts-as-a-failure)). A failing interrupt's node reads `in_progress` until the interrupt fails again with its container's restart count at `JOB_BACKOFF_LIMIT`, or, for a reboot, whose restarts are never counted, until its Job's deadline; see [A failing interrupt](../user-guide/custom-resource.md#a-failing-interrupt) |
 | `unknown`     | Status cannot be determined or is uninitialized |
 
 ## Node-level signals
@@ -160,13 +160,19 @@ Separate from the CR conditions above, the operator also writes two conditions o
 
 - The operator recomputes both conditions on every reconcile pass, and patches them onto the Node status subresource only when they change.
 - They are written and removed per `<name>`, independent of the CR condition types above.
-- Phase 3 cleanup currently does not remove them: it drops the conditions in memory but saves the Node through a plain `Patch` against the main resource, which the apiserver ignores for `.status`. This leaves them on every node a deleted NodeWright targeted, frozen at their last values, on **any** delete — not only when the finalizer is bypassed. Tracked as [#983](https://github.com/NVIDIA/nodewright/issues/983). Neither the operator-side node reset nor `kubectl nodewright node reset` touches them either; the CLI has no condition handling for these.
+- Deleting the NodeWright removes both from every node it still selects: Phase 3 cleanup patches them out through the Node status subresource before it releases the finalizer, and a removal that fails keeps the finalizer until a later pass succeeds. They are not set again afterwards, including while another controller's finalizer keeps the deleted NodeWright listed, except from the legacy copies described below. Neither the operator-side node reset nor `kubectl nodewright node reset` touches them; the CLI has no condition handling for these.
 - A Node that a label or `spec.nodeSelector` change **deselects** (without deleting the NodeWright) is also skipped: cluster-state no longer tracks it, so it gets no further condition updates or Phase 3 cleanup, and both conditions stay frozen at their last values even while the NodeWright still exists. The same manual removal below applies to these nodes.
-- During the rename migration window, the legacy `skyhook.nvidia.com/<name>/{NotReady,Erroring}` conditions are copied to the new prefix and pruned after `LEGACY_CLEANUP_DELAY` — see [Rollback window](../getting-started/migration.md#rollback-window-legacy_cleanup_delay).
+- During the rename migration window, the legacy `skyhook.nvidia.com/<name>/{NotReady,Erroring}` conditions are copied to the new prefix and pruned after `LEGACY_CLEANUP_DELAY` — see [Rollback window](../getting-started/migration.md#rollback-window-legacy_cleanup_delay). A NodeWright deleted before that prune leaves its legacy copies on the node, and a NodeWright that later runs on the node for the first time copies them back under the new prefix with their last values; the manual removal below clears both prefixes.
 
 ### Removing leftover Node conditions by hand
 
-Because Phase 3 cleanup doesn't remove these conditions on delete ([#983](https://github.com/NVIDIA/nodewright/issues/983)), both conditions are left on every node a deleted NodeWright had targeted, with their last values, since nothing updates them once the NodeWright is gone. The same thing happens to a node that's merely **deselected** by a label or `spec.nodeSelector` change while the NodeWright still exists — it stops getting condition updates but keeps its last values. During the migration window a node may also carry the legacy `skyhook.nvidia.com/<name>/{NotReady,Erroring}` copies.
+Nothing updates these conditions once the operator stops tracking a node for a NodeWright, so both stay with their last values when:
+
+- the NodeWright was deleted with its finalizer stripped, which skips Phase 3 cleanup;
+- the NodeWright was deleted under operator v0.22.0 or earlier, whose Phase 3 cleanup left them on every node it targeted ([#983](https://github.com/NVIDIA/nodewright/issues/983));
+- the node was **deselected** by a label or `spec.nodeSelector` change while the NodeWright still exists.
+
+During the migration window a node may also carry the legacy `skyhook.nvidia.com/<name>/{NotReady,Erroring}` copies.
 
 Node `.status.conditions` merges on `type`, so a strategic-merge `$patch: delete` removes a condition by type in one step — no index lookup needed, and it's a no-op if the type is already absent, so the same command is safe to run for both prefixes and to loop over nodes:
 

@@ -21,6 +21,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,15 +34,13 @@ import (
 // timestamp the push step writes must be this one.
 var cliCommitTime = time.Date(2026, 10, 30, 23, 53, 21, 0, time.UTC)
 
-// TestCLIPushBuildsReproducibleImageLayers runs the real "Push the CLI artifact
-// index" step with a fake oras and the real tar, gzip and jq. Each platform has
-// to be an image a scanner can read: one gzip tar layer holding only the
-// binary, executable, and a config whose diff_id is that tar's digest and whose
-// platform is the one oras manifest index create will list. And the push has to
-// be reproducible, or a re-run moves the version tag off the signed index.
+// Exercise the real Make recipe and release workflow with a local, digest-keyed
+// stand-in for ORAS. Follow each descriptor from the index to the exact archive.
 func TestCLIPushBuildsReproducibleImageLayers(t *testing.T) {
 	t.Parallel()
-	job := loadWorkflow(t, cliReleasePath).publishingJob(t).Job
+	workflow := loadWorkflow(t, cliReleasePath)
+	job := workflow.publishingJob(t).Job
+	assets := workflow.steps().named(t, "Resolve published asset names")
 	push := job.Steps.named(t, "Push the CLI artifact index")
 	bash := bashWithAssociativeArrays(t)
 	requireJQ(t)
@@ -78,77 +77,99 @@ func TestCLIPushBuildsReproducibleImageLayers(t *testing.T) {
 		}
 	}
 
-	// Staged without the executable bit, as upload-artifact hands them over.
-	binaries := filepath.Join(dir, "binaries")
-	names := map[string]string{}
+	for _, file := range []string{"Makefile", "deps.mk", "go.mod"} {
+		writeFile(t, filepath.Join(repo, file), readRepoFile(t, "operator/"+file))
+	}
+
+	const version = "v0.6.0"
+	run := func() string {
+		t.Helper()
+		dst := t.TempDir()
+		dist := filepath.Join(repo, "dist")
+		if err := os.MkdirAll(dist, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, platform := range strings.Fields(cliPlatforms) {
+			raw := "nodewright_" + version + "_" + strings.ReplaceAll(platform, "/", "_")
+			if strings.HasPrefix(platform, "windows/") {
+				raw += ".exe"
+			}
+			writeFile(t, filepath.Join(dist, raw), "binary for "+platform)
+		}
+		for _, script := range []string{"make cli-release-archives CLI_VERSION=" + version, assets.Run, push.Run} {
+			command := exec.Command(bash, "-c", script)
+			command.Dir = repo
+			command.Env = append(os.Environ(),
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"REGISTRY=ghcr.io", "IMAGE_NAME=NVIDIA/nodewright", "VERSION="+version,
+				"ARCHIVES="+dist, "GITHUB_SHA=HEAD",
+				"GITHUB_OUTPUT="+filepath.Join(dst, "github-output"), "RUNNER_TEMP="+dst,
+			)
+			if combined, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("CLI packaging failed: %v\n%s", err, combined)
+			}
+		}
+		return dst
+	}
+
+	first, second := run(), run()
+	root := readFile(t, filepath.Join(first, "published.json"))
+	if !bytes.Equal(root, readFile(t, filepath.Join(second, "published.json"))) {
+		t.Fatal("a retry would move the release tag off the signed index")
+	}
+	var index struct {
+		MediaType, ArtifactType string
+		Annotations             map[string]string
+		Manifests               []ociIndexEntry
+	}
+	if err := json.Unmarshal(root, &index); err != nil {
+		t.Fatal(err)
+	}
+	if index.MediaType != "application/vnd.oci.image.index.v1+json" || index.ArtifactType != "" ||
+		index.Annotations["com.nvidia.artifact.type"] != "application/vnd.nvidia.binary.v1" ||
+		index.Annotations["org.opencontainers.image.version"] != version ||
+		index.Annotations["org.opencontainers.image.created"] != stamp {
+		t.Fatalf("wrong release metadata: %s", root)
+	}
+	remaining := map[string]bool{}
 	for _, platform := range strings.Fields(cliPlatforms) {
-		name := "kubectl-nodewright"
-		if strings.HasPrefix(platform, "windows/") {
+		remaining[platform] = true
+	}
+	for _, descriptor := range index.Manifests {
+		platform := descriptor.Platform.OS + "/" + descriptor.Platform.Architecture
+		if !remaining[platform] {
+			t.Fatalf("unexpected or duplicate platform %s", platform)
+		}
+		delete(remaining, platform)
+		name := "nodewright"
+		if descriptor.Platform.OS == "windows" {
 			name += ".exe"
 		}
-		names[platform] = name
-		platformDir := filepath.Join(binaries, strings.ReplaceAll(platform, "/", "-"))
-		if err := os.MkdirAll(platformDir, 0o700); err != nil {
-			t.Fatalf("create %s: %v", platformDir, err)
+		if descriptor.MediaType != "application/vnd.oci.image.manifest.v1+json" || descriptor.ArtifactType != "" || descriptor.Annotations["com.nvidia.binary.path"] != name {
+			t.Fatalf("invalid descriptor: %+v", descriptor)
 		}
-		writeFile(t, filepath.Join(platformDir, name), "binary for "+platform)
-	}
-
-	run := func(runnerTemp string) string {
-		t.Helper()
-		orasLog := filepath.Join(dir, filepath.Base(runnerTemp)+"-oras.log")
-		command := exec.Command(bash, "-c", push.Run)
-		command.Dir = repo
-		command.Env = append(os.Environ(),
-			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-			"FAKE_ORAS_LOG="+orasLog,
-			"REGISTRY=ghcr.io",
-			"IMAGE_NAME=NVIDIA/nodewright",
-			"VERSION=v0.6.0",
-			"ARTIFACT_TYPE="+job.Env["ARTIFACT_TYPE"],
-			"BINARIES="+binaries,
-			"GITHUB_SHA=HEAD",
-			"GITHUB_OUTPUT="+filepath.Join(dir, "github-output"),
-			"RUNNER_TEMP="+runnerTemp,
-		)
-		if combined, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("push step failed: %v\n%s", err, combined)
+		var manifest ociManifest
+		if err := json.Unmarshal(readFile(t, filepath.Join(first, descriptor.Digest)), &manifest); err != nil {
+			t.Fatal(err)
 		}
-		recorded, err := os.ReadFile(orasLog)
-		if err != nil {
-			t.Fatalf("read fake oras log: %v", err)
+		if manifest.MediaType != descriptor.MediaType || manifest.ArtifactType != "" || manifest.Annotations["com.nvidia.binary.path"] != name || len(manifest.Layers) != 1 {
+			t.Fatalf("%s: invalid CLI manifest: %+v", platform, manifest)
 		}
-		return string(recorded)
-	}
-	first := filepath.Join(dir, "first")
-	second := filepath.Join(dir, "second")
-	orasCalls := run(first)
-	run(second)
-
-	if job.Env["ARTIFACT_TYPE"] != "application/vnd.nvidia.nodewright.cli.v1" {
-		t.Errorf("publish-oci ARTIFACT_TYPE = %q; catalogs identify the CLI by application/vnd.nvidia.nodewright.cli.v1", job.Env["ARTIFACT_TYPE"])
-	}
-	for _, want := range []string{
-		"--artifact-type application/vnd.nvidia.nodewright.cli.v1",
-		"--config config.json:application/vnd.oci.image.config.v1+json",
-		"kubectl-nodewright.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip",
-	} {
-		if got, wantCount := strings.Count(orasCalls, want), len(names); got != wantCount {
-			t.Errorf("oras push received %q %d times, want once per platform (%d); every call:\n%s", want, got, wantCount, orasCalls)
+		delete(manifest.Annotations, "com.nvidia.binary.path")
+		if !maps.Equal(index.Annotations, manifest.Annotations) {
+			t.Errorf("%s: release metadata not preserved on child", platform)
 		}
-	}
-
-	for platform, name := range names {
-		slug := strings.ReplaceAll(platform, "/", "-")
-		layer := readFile(t, filepath.Join(first, "cli-layers", slug, "kubectl-nodewright.tar.gz"))
-		config := readFile(t, filepath.Join(first, "cli-layers", slug, "config.json"))
-		if again := readFile(t, filepath.Join(second, "cli-layers", slug, "kubectl-nodewright.tar.gz")); !bytes.Equal(layer, again) {
-			t.Errorf("%s: two runs packed different layers; a re-run would push new digests", platform)
+		archiveName := "nodewright_" + version + "_" + strings.ReplaceAll(platform, "/", "_") + ".tar.gz"
+		desc := manifest.Layers[0]
+		layer := readFile(t, filepath.Join(first, desc.Digest))
+		if desc.MediaType != "application/vnd.oci.image.layer.v1.tar+gzip" || desc.Annotations["org.opencontainers.image.title"] != archiveName ||
+			!bytes.Equal(layer, readFile(t, filepath.Join(repo, "dist", archiveName))) {
+			t.Fatalf("%s: layer differs from release archive %s", platform, archiveName)
 		}
-		if again := readFile(t, filepath.Join(second, "cli-layers", slug, "config.json")); !bytes.Equal(config, again) {
-			t.Errorf("%s: two runs wrote different configs; a re-run would push new digests", platform)
+		if manifest.Config.MediaType != "application/vnd.oci.image.config.v1+json" {
+			t.Errorf("unexpected config: %+v", manifest.Config)
 		}
-
+		config := readFile(t, filepath.Join(first, manifest.Config.Digest))
 		zipped, err := gzip.NewReader(bytes.NewReader(layer))
 		if err != nil {
 			t.Fatalf("%s: layer is not gzip: %v", platform, err)
@@ -187,10 +208,16 @@ func TestCLIPushBuildsReproducibleImageLayers(t *testing.T) {
 		}
 
 		var image struct {
-			Architecture string `json:"architecture"`
-			OS           string `json:"os"`
-			Created      string `json:"created"`
-			RootFS       struct {
+			Architecture string                     `json:"architecture"`
+			OS           string                     `json:"os"`
+			Created      string                     `json:"created"`
+			Config       map[string]json.RawMessage `json:"config"`
+			History      []struct {
+				Created    string `json:"created"`
+				CreatedBy  string `json:"created_by"`
+				EmptyLayer bool   `json:"empty_layer"`
+			} `json:"history"`
+			RootFS struct {
 				Type    string   `json:"type"`
 				DiffIDs []string `json:"diff_ids"`
 			} `json:"rootfs"`
@@ -199,20 +226,29 @@ func TestCLIPushBuildsReproducibleImageLayers(t *testing.T) {
 			t.Fatalf("%s: config is not JSON: %v", platform, err)
 		}
 		if got := image.OS + "/" + image.Architecture; got != platform {
-			t.Errorf("%s: config platform = %s; oras manifest index create lists the entry under it", platform, got)
+			t.Errorf("%s: config platform = %s, disagrees with index", platform, got)
 		}
 		if image.Created != stamp {
 			t.Errorf("%s: config created = %q, want the commit time %q", platform, image.Created, stamp)
+		}
+		if image.Config == nil || len(image.Config) != 0 {
+			t.Errorf("%s: expected an explicit empty runtime config, got %s", platform, config)
+		}
+		if len(image.History) != 1 || image.History[0].EmptyLayer || image.History[0].Created != stamp || image.History[0].CreatedBy == "" {
+			t.Errorf("%s: expected one history entry for the archive at commit time, got %+v", platform, image.History)
 		}
 		if image.RootFS.Type != "layers" || len(image.RootFS.DiffIDs) != 1 || image.RootFS.DiffIDs[0] != sha256Digest(uncompressed) {
 			t.Errorf("%s: config rootfs = %+v, want type layers with the one diff_id %s; scanners verify layers against it",
 				platform, image.RootFS, sha256Digest(uncompressed))
 		}
 	}
+	if len(remaining) > 0 {
+		t.Errorf("missing CLI platforms: %v", remaining)
+	}
 }
 
-// linkGNUTar puts GNU tar on the fake PATH as tar. The step uses GNU-only flags
-// (--sort, --pax-option) that the Ubuntu runner's tar has and bsdtar, macOS's
+// linkGNUTar puts GNU tar on the fake PATH as tar. The recipe uses GNU-only flags
+// (--mtime, --mode) that the Ubuntu runner's tar has and bsdtar, macOS's
 // tar, does not; Homebrew installs GNU tar as gtar.
 func linkGNUTar(t *testing.T, bin string) {
 	t.Helper()
@@ -242,13 +278,20 @@ func readFile(t *testing.T, path string) []byte {
 	return content
 }
 
-// fakeRecordingOras records each invocation's arguments, one call per line,
-// and answers a push with a digest unique to the config it was handed, which
-// the step collects for oras manifest index create.
+// Capture exactly the files handed to oras, keyed by their digest.
 const fakeRecordingOras = `#!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" >> "${FAKE_ORAS_LOG}"
-if [[ "${1:-}" == "push" ]]; then
-  printf 'sha256:%s\n' "$(sha256sum config.json | cut -d' ' -f1)"
+[[ "$2" == push ]]
+shift 2
+if [[ "$1" == --descriptor ]]; then
+  shift
+  [[ "$1" == --media-type && "$3" == ghcr.io/nvidia/nodewright/cli ]]
+  digest="sha256:$(sha256sum "$4" | cut -d' ' -f1)"
+  cp "$4" "$RUNNER_TEMP/$digest"
+  jq -n --arg mediaType "$2" --arg digest "$digest" --argjson size "$(wc -c < "$4")" \
+    '{mediaType: $mediaType, digest: $digest, size: $size}'
+else
+  [[ "$3" == "ghcr.io/nvidia/nodewright/cli:$VERSION" ]]
+  cp "$4" "$RUNNER_TEMP/published.json"
 fi
 `

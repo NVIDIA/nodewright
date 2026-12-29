@@ -150,6 +150,15 @@ If the extra series are unwelcome and your dashboards and alerts already use the
 set `PUBLISH_LEGACY_METRICS=false` (chart: `controllerManager.manager.env.publishLegacyMetrics`) to
 unregister the deprecated collectors at startup and halve the count immediately.
 
+## Per-node metadata ConfigMaps
+
+`NODE_METADATA_CONFIGMAPS=true` (chart: `controllerManager.manager.env.nodeMetadataConfigMaps`) makes the
+operator keep one ConfigMap per node for each NodeWright that selects it, and its ConfigMap cache holds every
+one. On a cluster of a few thousand nodes and ten NodeWrights, they were about 18,400 of its 18,500
+ConfigMaps, and the cache held about 250 MB. The option is off by default, and nothing in NodeWright reads
+these ConfigMaps; turn it on only for a package that reads `${SKYHOOK_DIR}/node-metadata/`, and budget
+memory for it. See [Side-loading](../architecture/lifecycle.md#side-loading-what-a-script-can-actually-see).
+
 ## Helm chart
 
 The chart is already setup with the above equations. You can use the `estimatedPackageCount` and `estimatedNodeCount`. The default values in the chart of:

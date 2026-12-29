@@ -20,10 +20,10 @@
 #   --dir <path>    Install directory. Default: $HOME/.local/bin.
 #   --no-verify     Skip the cosign signature check even when cosign is present.
 #
-# Linux and macOS only. On Windows, download the release zip from
+# Linux and macOS only. On Windows, download the release archive from
 # https://github.com/NVIDIA/nodewright/releases, or run
 # `oras pull --platform windows/amd64 ghcr.io/nvidia/nodewright/cli:<version>`
-# and extract kubectl-nodewright.exe from kubectl-nodewright.tar.gz.
+# and rename the extracted nodewright.exe to kubectl-nodewright.exe.
 
 set -eu
 
@@ -149,8 +149,7 @@ if ! fetch "${api}/manifests/${version}" "${work}/index.json" \
 fi
 index_digest="sha256:$(sha256 "${work}/index.json")"
 
-# An index entry flattens to two lines: the descriptor carrying the digest,
-# then its platform object.
+# Each descriptor carries the digest before its platform object.
 platform_digest="$(flatten "${work}/index.json" | awk -v os="${os}" -v arch="${arch}" '
 	match($0, /"digest":"sha256:[a-f0-9]+"/) { last = substr($0, RSTART + 10, RLENGTH - 11) }
 	index($0, "\"os\":\"" os "\"") && index($0, "\"architecture\":\"" arch "\"") { print last; exit }
@@ -179,6 +178,18 @@ fetch "${api}/manifests/${platform_digest}" "${work}/manifest.json" \
 	"application/vnd.oci.image.manifest.v1+json"
 check "${work}/manifest.json" "${platform_digest}"
 
+# Older releases packaged the plugin under its installed name. Only accept
+# known basenames, never an arbitrary path supplied by a manifest.
+executable=$(flatten "${work}/manifest.json" | awk '
+	index($0, "\"artifactType\":\"application/vnd.nvidia.nodewright.cli.v1\"") { print "kubectl-nodewright" }
+	index($0, "\"com.nvidia.artifact.type\":\"application/vnd.nvidia.binary.v1\"") &&
+		index($0, "\"com.nvidia.binary.path\":\"nodewright\"") { print "nodewright" }
+')
+case "${executable}" in
+nodewright | kubectl-nodewright) ;;
+*) die "missing or invalid CLI binary annotations" ;;
+esac
+
 # The platform image has exactly one layer, a gzip tar holding the binary.
 layer_digest="$(flatten "${work}/manifest.json" | awk '
 	/"layers":\[$/ { layers = 1; next }
@@ -188,15 +199,14 @@ layer_digest="$(flatten "${work}/manifest.json" | awk '
 
 fetch "${api}/blobs/${layer_digest}" "${work}/layer.tar.gz" "application/vnd.oci.image.layer.v1.tar+gzip"
 check "${work}/layer.tar.gz" "${layer_digest}"
-mkdir "${work}/layer"
-tar -xzf "${work}/layer.tar.gz" -C "${work}/layer" kubectl-nodewright ||
-	die "the ${os}/${arch} layer of ${REPOSITORY}@${platform_digest} holds no kubectl-nodewright"
 
 # Staged next to the destination and renamed over it, so an interrupted copy
 # never leaves a truncated kubectl-nodewright on PATH.
 mkdir -p "${dir}"
-staged="${dir}/.kubectl-nodewright.$$"
-cp "${work}/layer/kubectl-nodewright" "${staged}"
+staged=$(mktemp "${dir}/.kubectl-nodewright.XXXXXX")
+if ! tar -xOzf "${work}/layer.tar.gz" "${executable}" > "${staged}" || [ ! -s "${staged}" ]; then
+	die "the ${os}/${arch} layer of ${REPOSITORY}@${platform_digest} holds no ${executable}"
+fi
 chmod 0755 "${staged}"
 mv -f "${staged}" "${dir}/kubectl-nodewright"
 echo "Installed kubectl-nodewright ${version} (${os}/${arch}) to ${dir}"

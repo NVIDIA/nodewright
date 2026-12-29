@@ -296,18 +296,29 @@ being invoked more than once.
 A package's scripts never talk to the Kubernetes API. Everything they need is put
 in front of them as files, in two moves.
 
-### 1. Three volumes mount into the pod
+### 1. Volumes mount into the pod
 
 | Mounted | At | Contents |
 |---|---|---|
 | `hostPath: /` | `/root` | The node's real filesystem, with `HostToContainer` mount propagation |
-| ConfigMap `<nodewright>-<node>-metadata` | `/skyhook-package/node-metadata` | `annotations.json`, `labels.json`, `packages.json` |
+| ConfigMap `<nodewright>-<node>-metadata`, only with node metadata on | `/skyhook-package/node-metadata` | `annotations.json`, `labels.json`, `packages.json` |
 | ConfigMap `<nodewright>-<package>-<version>` | `/skyhook-package/configmaps/<key>` | One `subPath` mount per key |
 
-The **node-metadata ConfigMap is generated per node**, and it is how a script
-learns anything about where it is running: the node's labels and annotations
-serialized to JSON, plus the operator's own view of the package set. The operator
-rewrites it when that metadata changes.
+The **node-metadata ConfigMap is off by default.** With
+`NODE_METADATA_CONFIGMAPS=true` (chart: `controllerManager.manager.env.nodeMetadataConfigMaps: "true"`),
+the operator keeps one per node a NodeWright selects: the node's labels and
+annotations serialized to JSON, plus the operator's own view of the package set.
+It rewrites the ConfigMap when that metadata changes. Off, the operator writes and
+mounts none, and deletes the ones it wrote before. It keeps any that an unfinished
+Job still references until that Job finishes, and a paused NodeWright's until it is
+resumed. The copy directory below outlives a stage, so the init container removes a
+`node-metadata/` an earlier stage left there before it copies. With node metadata
+off, a script finds no `node-metadata/` directory under `${SKYHOOK_DIR}`, never a
+stale one. The mount is part of a stage's Job, fixed when the Job is created, so
+turning it on does not reach a stage already running until that Job is cleared
+(`kubectl nodewright package rerun`). Nothing in NodeWright reads these files, and
+on a large cluster they are most of its ConfigMaps, so turn them on only for a
+package that reads them.
 
 The **package ConfigMap is mounted one key at a time**, which is deliberate and
 worth understanding before changing it:
@@ -332,7 +343,7 @@ mount path and one filename.
    /var/lib/skyhook/<nodewright>/<package>-<version>-<uid>-<generation>/
           ├─ skyhook_dir/...             the step scripts
           ├─ configmaps/...              your configMap keys, as plain files
-          └─ node-metadata/...           annotations.json · labels.json · packages.json
+          └─ node-metadata/...           with node metadata on: annotations.json · labels.json · packages.json
 ```
 
 The agent then chroots into `/root` — the host's real root — and runs the step

@@ -105,6 +105,16 @@ controllerManager:
       ## shutdown restarts it; jobStageTimeout bounds it instead. See "A failing interrupt" under
       ## stageTimeout in docs/user-guide/custom-resource.md.
       jobBackoffLimit: "3"
+      ## nodeMetadataConfigMaps: "true" keeps a <nodewright>-<node>-metadata ConfigMap for each node
+      ## a NodeWright selects, holding the node's labels and annotations and the NodeWright's
+      ## packages, and mounts it into package pods, where a script reads it at
+      ## ${SKYHOOK_DIR}/node-metadata/. Off by default: nothing in NodeWright reads these files, and
+      ## on a large cluster they are most of its ConfigMaps, all held in the operator's cache. With
+      ## "false" the operator writes and mounts none, and deletes the ones it wrote before. Set
+      ## "true" only if one of your packages reads ${SKYHOOK_DIR}/node-metadata/. Like jobStageTimeout,
+      ## the mount is fixed when a stage's Job is created: turning it on does not add it to a stage
+      ## already running. Clear that Job (`kubectl nodewright package rerun`) to apply it there.
+      nodeMetadataConfigMaps: "false"
       ## MIGRATION-SHIM (skyhook.nvidia.com -> nodewright.nvidia.com rename):
       ## publishLegacyMetrics: "true" keeps the deprecated skyhook_* metric series exported alongside
       ## the current nodewright_* ones, so existing Grafana dashboards and Prometheus alerts keep
@@ -199,8 +209,11 @@ webhook:
 
   ## kubectl image used by the maintenance jobs (webhook + skyhook cleanup
   ## pre-delete hooks and the selector-migration pre-upgrade hook). Pinned to a
-  ## maintained, versioned, multi-arch alpine/kubectl release; keep the tag in
-  ## skew with the supported Kubernetes range and bump per docs/contributing/release-process.md.
+  ## maintained, versioned, multi-arch alpine/kubectl release. The tag tracks a recent
+  ## release rather than the supported Kubernetes range, since the jobs only get and
+  ## delete resources. Renovate bumps the tag and the digest together, so keep the
+  ## three lines below together and in this order; to bump by hand, see
+  ## docs/contributing/release-process.md.
   ## Keep the registry host explicit: short-name-enforcing runtimes reject unqualified references.
   removalImage: docker.io/alpine/kubectl
   removalTag: 1.36.2
@@ -283,3 +296,15 @@ packagePolicy:
   ##     - {kind: ServiceAccount, namespace: gpu-operator, name: gpu-operator}
   ##     images: ['nvcr\.io/nvidia/gpu-operator/(driver|toolkit)']
   allow: {}
+
+runtimeRequired:
+  ## taintAtRegistration: apply controllerManager.manager.env.runtimeRequiredTaint
+  ## to a new node as it registers, through a MutatingAdmissionPolicy the
+  ## kube-apiserver evaluates, instead of on the operator's next reconcile, so
+  ## nothing can schedule on it in between. Covers the nodes autoTaintNewNodes
+  ## would taint, for NodeWrights with runtimeRequired and autoTaintNewNodes
+  ## set, judged on the labels the node registers with. Off by default, and
+  ## renders nothing while off. Requires Kubernetes 1.36 or newer when enabled.
+  ## See docs/user-guide/runtime-required.md.
+  taintAtRegistration:
+    enabled: false
