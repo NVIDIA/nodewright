@@ -24,7 +24,7 @@ maintaining the repository's OpenVEX document.
 | `.openvex.json` | The OpenVEX v0.2.0 document. The **only** suppression mechanism. |
 | `.grype.yaml` | Scan config: path excludes, plus an `ignore:` list that is **not** for suppression (see below). |
 | `.github/workflows/vuln-scan-images.yaml` | Daily 09:00 UTC scan of the `main`-built operator and agent images (filed under `main`) and of each component's newest stable release, CLI included at linux/amd64 and windows/amd64 (filed under that release's branch); operator and agent at linux/amd64 and linux/arm64; SARIF categories `grype-operator`, `grype-operator-arm64`, `grype-agent`, `grype-agent-arm64`, `grype-cli` and `grype-cli-windows`. Never fails a build. |
-| `.github/actions/vuln-gate` | The release gate: every operator, agent and CLI tag fails on a fixable critical or high finding `.openvex.json` does not suppress, read from the tag's own checkout. Prints no findings; `make vuln-scan IMAGE=...` reproduces them locally. |
+| `.github/actions/vuln-gate` | The release gate: every operator, agent and CLI tag fails on a fixable critical or high finding `.openvex.json` does not suppress, read from the tag's own checkout. Chart tags also scan the operator and agent image digests pinned in `chart/values.yaml`, on linux/amd64 and linux/arm64, before the chart is published. Prints no findings; `make vuln-scan IMAGE=...` reproduces them locally. |
 | `.claude/skills/nodewright-managing-openvex/vex-state.yaml` | Working notes and open verifications for this skill. |
 
 ## Step 1 (always first): read `vex-state.yaml`
@@ -51,6 +51,14 @@ A statement written after a release does not reach that release's images by
 itself. Once it is on the component's release branch, publish it with
 `vex-reattest.yaml` (docs/contributing/release-process.md, "Correcting VEX on a
 released image").
+
+For a chart tag, `release.yml` scans the operator and agent image digests pinned
+in `chart/values.yaml` on linux/amd64 and linux/arm64, using `.openvex.json`
+from the tag's checkout. Land a VEX change on `main`, then cherry-pick it to the
+active `release/vX.Y.x` branch before tagging the chart. This also applies to
+agent VEX changes: the chart release reads its document from that branch.
+This Grype gate remains separate from the nSpect release review and does not
+cover every advisory, including some Go standard-library advisories.
 
 `.grype.yaml`'s `ignore:` list is not the alternative. It is reserved for the
 opposite case: a finding that **is** reachable in our code and has no fixed
