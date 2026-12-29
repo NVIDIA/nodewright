@@ -10,6 +10,8 @@ navigation:
         path: getting-started/quickstart.md
       - page: Installation
         path: getting-started/installation.md
+      - page: Argo CD Installation
+        path: getting-started/argocd.md
       - page: Migration from Skyhook
         path: getting-started/migration.md
 
