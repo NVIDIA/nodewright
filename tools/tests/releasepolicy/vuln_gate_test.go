@@ -98,6 +98,71 @@ would not stop it.`, workflow, publisher.ID, publisher.Job.If)
 	}
 }
 
+// TestChartPublishingWaitsForPinnedImageScans keeps the chart's own image set
+// behind the same release gate as operator and agent tags. The chart digest is
+// the artifact users install, so scanning a mutable image tag or only one
+// architecture would leave the chart free to ship an image the gate never saw.
+func TestChartPublishingWaitsForPinnedImageScans(t *testing.T) {
+	t.Parallel()
+	w := loadWorkflow(t, releasePath)
+
+	var gate, publisher *NamedJob
+	for i := range w.Jobs {
+		switch w.Jobs[i].ID {
+		case "chart-vuln-gate":
+			gate = &w.Jobs[i]
+		case "publish-chart":
+			publisher = &w.Jobs[i]
+		}
+	}
+	if gate == nil {
+		t.Fatal("release.yml has no chart-vuln-gate job; chart tags would publish unscanned images")
+	}
+	if publisher == nil {
+		t.Fatal("release.yml has no publish-chart job")
+	}
+	if !strings.Contains(gate.Job.If, "startsWith(github.ref_name, 'chart/')") {
+		t.Errorf("chart-vuln-gate if: %q must run for chart tags only", gate.Job.If)
+	}
+	images := gate.Job.Strategy.axis("image")
+	slices.Sort(images)
+	if want := []string{"agent", "operator"}; !slices.Equal(images, want) {
+		t.Errorf("chart-vuln-gate image matrix is %v, want %v", images, want)
+	}
+	platforms := gate.Job.Strategy.axis("platform")
+	slices.Sort(platforms)
+	if want := []string{"linux/amd64", "linux/arm64"}; !slices.Equal(platforms, want) {
+		t.Errorf("chart-vuln-gate platform matrix is %v, want %v", platforms, want)
+	}
+	steps := gate.Job.Steps
+	if got := len(steps.using(vulnGateAction)); got != 1 {
+		t.Errorf("chart-vuln-gate calls %s %d times, want once per matrix entry", vulnGateAction, got)
+	}
+	for _, step := range steps.using(vulnGateAction) {
+		if step.With["image"] != "${{ steps.image.outputs.ref }}" {
+			t.Errorf("chart vulnerability scan image is %q, want the digest-pinned chart image", step.With["image"])
+		}
+		if step.With["platform"] != "${{ matrix.platform }}" {
+			t.Errorf("chart vulnerability scan platform is %q, want matrix.platform", step.With["platform"])
+		}
+	}
+	var readPinnedImage *Step
+	for i := range steps {
+		if steps[i].ID == "image" {
+			readPinnedImage = &steps[i]
+		}
+	}
+	if readPinnedImage == nil || !strings.Contains(readPinnedImage.Run, "operator) value_key=image") || !strings.Contains(readPinnedImage.Run, "agent) value_key=agent") || !strings.Contains(readPinnedImage.Run, ".controllerManager.manager.${value_key}.digest") || !strings.Contains(readPinnedImage.Run, "repository}@${digest}") {
+		t.Error("chart-vuln-gate must construct image references from the chart's repository and digest pins")
+	}
+	if !slices.Contains(publisher.Job.Needs, "chart-vuln-gate") {
+		t.Errorf("publish-chart needs %v, want chart-vuln-gate", publisher.Job.Needs)
+	}
+	if !strings.Contains(publisher.Job.If, "needs.chart-vuln-gate.result == 'success'") {
+		t.Errorf("publish-chart if: %q must require the chart vulnerability gate to succeed", publisher.Job.If)
+	}
+}
+
 // TestJobsAfterTheVulnerabilityGateRunWhenItIsSkipped pins that every job
 // downstream of vuln-gate still runs on the events where the gate is skipped
 // (every event but a tag). GitHub's default if: is success(), which skips a job

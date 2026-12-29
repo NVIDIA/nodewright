@@ -180,7 +180,7 @@ kubectl nodewright version --client-only
 
 ### Verify a release
 
-The signed index carries SLSA provenance. Each platform manifest in the annotated format carries its own signature, CycloneDX SBOM and OpenVEX document. See [Verify release signatures and attestations](../contributing/release-process.md#verify-release-signatures-and-attestations).
+The signed index carries SLSA provenance. Each platform manifest in the annotated format carries its own signature, CycloneDX SBOM and OpenVEX document. See [Verify release signatures and attestations](https://github.com/NVIDIA/nodewright/blob/main/docs/contributing/release-process.md#verify-release-signatures-and-attestations).
 
 ## Usage Structure
 

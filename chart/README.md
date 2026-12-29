@@ -6,14 +6,14 @@ NodeWright was developed for modifying the underlying host OS in Kubernetes clus
 
  - The requested changes (the Packages) are native Kubernetes resources they can be combined and applied with common tools like ArgoCD, Helm, Flux etc. This means that all the tooling to manage applications can package customizations right alongside them to get applied, removed and upgraded as the applications themselves are.
  - Autoscaling: with NodeWright, if you want to enable autoscaling on your cluster but need to modify all Nodes added to a cluster, you need something that is Kubernetes-aware. NodeWright has a feature to make sure your nodes are ready before they enter the cluster.
- - Upgrades are first class: with NodeWright you can make deploy changes to your cluster and can wait for running workloads to finish before applying changes.
+ - Upgrades are first class: with NodeWright you can deploy changes to your cluster and can wait for running workloads to finish before applying changes.
 
 ## Key Features
 
 - **interruptionBudget:** percent of nodes or count
-- **nodeSelectors:** selectors for which nodes to apply too (node labels)
+- **nodeSelectors:** selectors for which nodes to apply to (node labels)
 - **podNonInterruptLabels:**  labels for pods to **never** interrupt
-- **package interrupt:** service (containerd, cron, any thing systemd), or reboot
+- **package interrupt:** service (containerd, cron, anything systemd), or reboot
 - **config interrupt:** service, or reboot when a certain key's value changes in the configmap
 - **configMap:** per package
 - **env vars:** per package
@@ -61,6 +61,8 @@ Settings | Description | Default |
 | limitRange.defaultRequest | namespace-wide default CPU/memory **requests** applied to every container that doesn't set its own. | cpu: 250m, memory: 256Mi |
 | cleanup.enabled | Automatically delete all NodeWright and DeploymentPolicy resources during helm uninstall. Recommended to prevent orphaned CRs. | true |
 | cleanup.jobTimeoutSeconds | Hard deadline for the entire cleanup job during uninstall. The job will be killed if it exceeds this time. | 120 |
+| metrics.serviceMonitor.enabled | Render a `ServiceMonitor` so the Prometheus Operator scrapes the operator's metrics. Requires the `monitoring.coreos.com/v1` ServiceMonitor CRD: without it the install fails. Set it together with `metrics.addServiceAccountBinding: true`, `metrics.serviceAccountName` and `metrics.serviceAccountNamespace`, naming the Prometheus ServiceAccount, otherwise the scrape is refused. See [docs/observability/metrics.md](../docs/observability/metrics.md#prometheus-operator-servicemonitor). | false |
+| metrics.serviceMonitor.labels | Extra labels for the `ServiceMonitor`, for a Prometheus that selects monitors by label. kube-prometheus-stack selects `release: <its release name>` by default. | {} |
 | packagePolicy.enabled | Render an admission policy that restricts which packages, registries and versions may run, and who may add, change or remove them, using the `packagePolicy.deny` and `packagePolicy.allow` values. Requires Kubernetes 1.30 or newer. The chart creates no Roles or bindings for it. See [docs/security/package-policy.md](../docs/security/package-policy.md). | false |
 | packagePolicy.mode | `Deny` refuses violating writes; `Warn` admits them with a warning to the writer; `Audit` admits them and records the violation on the request's audit event, which appears only if the cluster's audit policy logs NodeWright writes, so use `Warn` where you cannot read the audit log. Roll out with `Warn` first. | Deny |
 | runtimeRequired.taintAtRegistration.enabled | Render a MutatingAdmissionPolicy that applies `controllerManager.manager.env.runtimeRequiredTaint` to a new node as it registers, for every NodeWright with `runtimeRequired` and `autoTaintNewNodes` whose selector matches the labels the node registers with, instead of on the operator's next reconcile. Requires Kubernetes 1.36 or newer. See [Tainting at registration](../docs/user-guide/runtime-required.md#tainting-at-registration). | false |
