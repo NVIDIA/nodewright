@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Validates that deleting a NodeWright resource properly cleans up all associated resources and metrics.
+Validates that deleting a NodeWright resource properly cleans up all associated resources, Node conditions and metrics.
 
 ## Test Scenario
 
@@ -17,10 +17,12 @@ Validates that deleting a NodeWright resource properly cleans up all associated 
    - Rollout metrics
 5. Delete the nodewright
 6. Verify all metrics are cleaned up
+7. Verify no test node still carries its `NotReady` or `Erroring` Node condition, a few seconds after the delete so that conditions set again just after it are caught too
 
 ## Key Features Tested
 
 - NodeWright deletion
+- Node condition cleanup after deletion
 - Metrics cleanup after deletion
 - Resource cleanup (configmaps, owner references)
 - Multiple package handling
