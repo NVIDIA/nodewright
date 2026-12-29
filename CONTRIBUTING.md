@@ -176,7 +176,7 @@ Renovate owns Go module, Go toolchain, and container dependency updates, includi
 Updates are grouped so they arrive as a few PRs rather than many that have to be merged back to back:
 
 - Dependabot opens one weekly PR covering every GitHub Actions bump.
-- Renovate groups: `Go toolchain`, `kubernetes`, `golang-x`, `opentelemetry`, `ginkgo` (library and CLI together), `build tools` (every other `deps.mk` pin), `Go dependencies` (minor and patch bumps of any other direct Go module), `Go indirect dependencies`, and `security updates` (every open advisory fix in one PR). Major updates of direct Go modules each get their own PR, because they usually need code changes.
+- Renovate groups: `Go toolchain`, `kubernetes`, `golang-x`, `opentelemetry`, `ginkgo` (library and CLI together), `build tools` (every other `deps.mk` pin), `kubectl image` (the image of the chart's maintenance Jobs, tag and digest together), `Go dependencies` (minor and patch bumps of any other direct Go module), `Go indirect dependencies`, and `security updates` (every open advisory fix in one PR). Major updates of direct Go modules each get their own PR, because they usually need code changes.
 
 The `go` directives in `operator/go.mod` and `agent/go.mod` are the source of truth for the toolchain used by CI and release builds. Renovate updates both directives in one standalone pull request, then runs `go mod tidy`, `go mod vendor`, and `make notices` so vendored builds and third-party notices remain reproducible.
 
