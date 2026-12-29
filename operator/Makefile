@@ -590,7 +590,7 @@ filter-coverage: ## Drop $(COVERAGE_EXCLUDE) paths from reporting/cover.out.
 	echo "coverage: excluded $$((before - after)) of $$before profile blocks matching '$(COVERAGE_EXCLUDE)'"
 
 .PHONY: lint
-lint: golangci-lint license-header-check ## Run golangci-lint linter & yamllint
+lint: golangci-lint license-header-check license-check ## Run golangci-lint and the license checks.
 	$(GOLANGCI_LINT) run
 
 .PHONY: lint-fix

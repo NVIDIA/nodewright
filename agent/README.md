@@ -13,7 +13,7 @@ installed into `bin/` by `deps.mk` on first use.
 ```bash
 make test lint          # exactly what CI's agent lanes run
 make test               # Ginkgo/Gomega unit tests with coverage, written to reporting/
-make lint               # golangci-lint plus the license-header check
+make lint               # golangci-lint plus the license-header and dependency license checks
 make build              # bin/agent
 make fmt                # gofmt plus license headers
 make generate-mocks     # regenerate the mockery mocks after editing a mocked interface
@@ -26,6 +26,10 @@ make docker-build       # local container image from ../containers/agent.Dockerf
 1. Run `make test lint`.
 1. Run `make fmt`.
 1. Open a pull request.
+
+The agent runs as root on every node, so a unit test fails when the binary links
+a third-party module that is not in `allowedModules` in
+`cmd/agent/dependencies_test.go`. Add a module there only when the agent needs it.
 
 ### Execution contracts
 
