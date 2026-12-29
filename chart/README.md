@@ -6,14 +6,14 @@ NodeWright was developed for modifying the underlying host OS in Kubernetes clus
 
  - The requested changes (the Packages) are native Kubernetes resources they can be combined and applied with common tools like ArgoCD, Helm, Flux etc. This means that all the tooling to manage applications can package customizations right alongside them to get applied, removed and upgraded as the applications themselves are.
  - Autoscaling: with NodeWright, if you want to enable autoscaling on your cluster but need to modify all Nodes added to a cluster, you need something that is Kubernetes-aware. NodeWright has a feature to make sure your nodes are ready before they enter the cluster.
- - Upgrades are first class: with NodeWright you can make deploy changes to your cluster and can wait for running workloads to finish before applying changes.
+ - Upgrades are first class: with NodeWright you can deploy changes to your cluster and can wait for running workloads to finish before applying changes.
 
 ## Key Features
 
 - **interruptionBudget:** percent of nodes or count
-- **nodeSelectors:** selectors for which nodes to apply too (node labels)
+- **nodeSelectors:** selectors for which nodes to apply to (node labels)
 - **podNonInterruptLabels:**  labels for pods to **never** interrupt
-- **package interrupt:** service (containerd, cron, any thing systemd), or reboot
+- **package interrupt:** service (containerd, cron, anything systemd), or reboot
 - **config interrupt:** service, or reboot when a certain key's value changes in the configmap
 - **configMap:** per package
 - **env vars:** per package

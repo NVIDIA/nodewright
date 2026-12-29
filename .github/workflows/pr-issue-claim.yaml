@@ -1,0 +1,482 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Keeps one person working on each issue (CONTRIBUTING.md#claiming-an-issue) by
+# checking the issues a pull request closes against who already has them. Someone
+# has an issue when they are assigned to it or have an earlier open pull request
+# that closes it. For a pull request whose author has not claimed its issue:
+#   - nobody has it           -> assign the author and tell them
+#   - an active person has it -> comment and close the pull request
+#   - a silent person has it  -> comment and label it; a maintainer chooses
+#
+# Silent means SILENT_DAYS without a comment, review or push. While a pull
+# request waits on a maintainer its author is never silent: the clock starts at
+# the first maintainer reply they have not answered.
+#
+# Closing is reserved for the clear case. The pull request stays open when it
+# also closes an issue nobody else has, when the other person was assigned after
+# it was opened, and once the bot has handed it to a maintainer.
+#
+# Skipped: bots, authors with write access, pull requests that close no issue,
+# and any pull request someone with write access has reopened, which is how a
+# maintainer overrides a close.
+#
+# pull_request_target gives the write token that commenting on and closing fork
+# pull requests needs. The job never checks out or runs their code; it only
+# calls the GitHub API.
+
+name: Pull Request Issue Claim
+
+on:
+  # zizmor: ignore[dangerous-triggers] Only reads the event payload and calls the GitHub API; never runs pull request input.
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions:
+  contents: read
+
+env:
+  SILENT_DAYS: 14
+  COMPETING_LABEL: competing-pr
+  # The rest mirror assign.yaml, so an automatic claim follows the same rules as
+  # /assign; change them together.
+  MAX_ASSIGNED_ISSUES: 3
+  EXEMPT_ISSUE_TYPES: Epic,Initiative
+  STATE_LABELS: needs-triage,needs-info,blocked,ready
+  BLOCKED_LABEL: blocked
+  READY_LABEL: ready
+
+jobs:
+
+  claim:
+    name: Claim the linked issue
+    # An edit matters only when it can change the linked issues.
+    if: >-
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.pull_request.state == 'open' &&
+      (github.event.action != 'edited' || github.event.changes.body || github.event.changes.base)
+    # Shared with assign.yaml and triage.yaml, so an automatic claim never
+    # interleaves with an /assign or a label change.
+    concurrency:
+      group: issue-state
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    permissions:
+      # issues: assign the issue. pull-requests: comment, label and close.
+      issues: write
+      pull-requests: write
+    timeout-minutes: 5
+    steps:
+
+      - name: Check who has the linked issues
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        with:
+          script: |
+            const MARKER = '<!-- pr-issue-claim -->';
+            const DAY_MS = 86400000;
+            const { owner, repo } = context.repo;
+            const number = context.payload.pull_request.number;
+            const same = (a, b) => Boolean(a && b) && a.toLowerCase() === b.toLowerCase();
+            const positiveInt = (name) => {
+              const raw = (process.env[name] || '').trim();
+              if (!/^[1-9][0-9]*$/.test(raw)) throw new Error(`${name} must be a positive integer, got: ${raw}`);
+              return Number(raw);
+            };
+            const silentDays = positiveInt('SILENT_DAYS');
+            const limit = positiveInt('MAX_ASSIGNED_ISSUES');
+            const list = (name) => (process.env[name] || '').split(',').map(s => s.trim()).filter(Boolean);
+            const stateLabels = list('STATE_LABELS');
+            const exemptTypes = list('EXEMPT_ISSUE_TYPES');
+            const guide = `${context.serverUrl}/${owner}/${repo}/blob/HEAD/CONTRIBUTING.md`;
+            const claiming = `[CONTRIBUTING.md](${guide}#claiming-an-issue)`;
+
+            const writeAccess = new Map();
+            const canWrite = async (login) => {
+              if (!login) return false;
+              const key = login.toLowerCase();
+              if (!writeAccess.has(key)) {
+                let permission = 'none';
+                try {
+                  ({ data: { permission } } = await github.rest.repos.getCollaboratorPermissionLevel({
+                    owner, repo, username: login,
+                  }));
+                } catch (err) {
+                  if (err.status !== 404) throw err;
+                }
+                // The legacy summary: maintain reports as write, triage as read.
+                writeAccess.set(key, ['admin', 'write'].includes(permission));
+              }
+              return writeAccess.get(key);
+            };
+            const timeline = (issue_number) => github.paginate(github.rest.issues.listEventsForTimeline, {
+              owner, repo, issue_number, per_page: 100,
+            });
+
+            // Read fresh: this run may have waited in the queue.
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            if (pr.state !== 'open') {
+              core.info('Pull request is no longer open');
+              return;
+            }
+            const author = pr.user?.login;
+            if (!author || await canWrite(author)) {
+              core.info(`Not checking pull requests from ${author || 'a deleted account'}`);
+              return;
+            }
+            const openedAt = Date.parse(pr.created_at);
+
+            const history = await timeline(number);
+            for (const event of history) {
+              if (event.event === 'reopened' && await canWrite(event.actor?.login)) {
+                core.info(`Reopened by ${event.actor.login}; leaving it alone`);
+                return;
+              }
+            }
+
+            const existing = (await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: number, per_page: 100,
+            })).find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(MARKER));
+            const report = async (kind, lines) => {
+              const body = [MARKER, `<!-- ${kind} -->`, ...lines].join('\n');
+              if (existing?.body === body) return;
+              if (existing) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+              } else {
+                await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+              }
+            };
+
+            const labelled = history.filter(e =>
+              ['labeled', 'unlabeled'].includes(e.event) && e.label?.name === process.env.COMPETING_LABEL);
+            // A maintainer has been asked to choose, so never close it after that.
+            const handedOver = labelled.length > 0 || Boolean(existing?.body.includes('<!-- contested -->'));
+            // The label is gone and this workflow did not remove it, so a
+            // maintainer has chosen: do not bring it back.
+            const last = labelled[labelled.length - 1];
+            const decided = last?.event === 'unlabeled' && last.actor?.login !== 'github-actions[bot]';
+            const hasLabel = pr.labels.some(l => l.name === process.env.COMPETING_LABEL);
+            const dropLabel = async () => {
+              if (!hasLabel) return;
+              try {
+                await github.rest.issues.removeLabel({
+                  owner, repo, issue_number: number, name: process.env.COMPETING_LABEL,
+                });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+            };
+
+            const readLinkedIssues = async () => {
+              const { repository } = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      closingIssuesReferences(first: 100) {
+                        nodes {
+                          number
+                          state
+                          repository { nameWithOwner }
+                          author { login }
+                          issueType { name }
+                          labels(first: 50) { nodes { name } }
+                          assignees(first: 10) { nodes { login } }
+                          closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
+                            nodes {
+                              number
+                              state
+                              isDraft
+                              headRefName
+                              headRepository { nameWithOwner }
+                              createdAt
+                              repository { nameWithOwner }
+                              author { login }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }`, { owner, repo, number });
+              return repository.pullRequest.closingIssuesReferences.nodes;
+            };
+            const here = `${owner}/${repo}`;
+            // The issues of this repository a body closes, leaving out comments:
+            // the pull request template has an example in one.
+            const closedBy = (text) => {
+              const keyword = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:([\w.-]+\/[\w.-]+)?#|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/)(\d+)/gi;
+              return [...(text || '').replace(/<!--[\s\S]*?-->/g, '').matchAll(keyword)]
+                .filter(m => same(m[1] || m[2] || here, here))
+                .map(m => Number(m[3]));
+            };
+            // GitHub updates the links shortly after the event, so retry until
+            // they match the body. Keywords count only on pull requests into the
+            // default branch.
+            const wanted = pr.base.ref === pr.base.repo.default_branch ? closedBy(pr.body) : [];
+            const removed = closedBy(context.payload.changes?.body?.from).filter(n => !wanted.includes(n));
+            // Changing the base branch away from the default drops the links too.
+            const unlinked = [...removed, ...closedBy(pr.body)].filter(n => !wanted.includes(n));
+            let linked = await readLinkedIssues();
+            const settled = () => {
+              const numbers = linked.filter(i => same(i.repository.nameWithOwner, here)).map(i => i.number);
+              return wanted.every(n => numbers.includes(n)) && !unlinked.some(n => numbers.includes(n));
+            };
+            for (let attempt = 0; attempt < 6 && !settled(); attempt++) {
+              await new Promise(resolve => setTimeout(resolve, 5000));
+              linked = await readLinkedIssues();
+            }
+            // An edit that corrects the issue number leaves behind the claim this
+            // workflow made on the old one.
+            const leftover = [];
+            for (const n of removed) {
+              if (!existing?.body.includes(`#${n} was not assigned to anyone`)) continue;
+              const { data: old } = await github.rest.issues.get({ owner, repo, issue_number: n });
+              if (old.state === 'open' && old.assignees.some(a => same(a.login, author))) {
+                leftover.push(`- You are still assigned to #${n}. If you are not working on it, comment \`/unassign\` on it.`);
+              }
+            }
+            // An issue the body no longer closes does not count, even if GitHub still
+            // lists it.
+            const issues = linked.filter(i =>
+              i.state === 'OPEN' && same(i.repository.nameWithOwner, here) && !unlinked.includes(i.number));
+            if (issues.length === 0) {
+              core.info('Pull request closes no open issue in this repository');
+              if (leftover.length) {
+                await report('settled', [`This pull request no longer closes an open issue, @${author}.`, '', ...leftover]);
+              } else if (existing && !existing.body.includes('<!-- claimed -->')) {
+                await report('settled', ['This pull request no longer closes an open issue, so there is nothing to sort out here.']);
+              }
+              await dropLabel();
+              return;
+            }
+
+            // When someone last pushed to a pull request's branch. This reads the
+            // branch's repository, often a fork, because a pull request records only
+            // commit dates, which can be much older than the push.
+            const lastPush = async (login, pull) => {
+              if (!pull.headRepository) return 0;
+              const [headOwner, headRepo] = pull.headRepository.nameWithOwner.split('/');
+              try {
+                const { data } = await github.request('GET /repos/{owner}/{repo}/activity', {
+                  owner: headOwner, repo: headRepo, ref: `refs/heads/${pull.headRefName}`, actor: login, per_page: 1,
+                });
+                return Date.parse(data[0]?.timestamp) || 0;
+              } catch (err) {
+                // Without it someone may look silent, which leaves the decision to a
+                // maintainer rather than closing anything.
+                core.warning(`Could not read pushes to #${pull.number}: ${err.message}`);
+                return 0;
+              }
+            };
+
+            // Whether someone has gone SILENT_DAYS without answering.
+            const isSilent = async (login, issueEvents, pulls, since) => {
+              const theirs = [since];
+              for (const e of issueEvents) {
+                if (e.event === 'commented' && same(e.actor?.login, login)) theirs.push(Date.parse(e.created_at));
+              }
+              const inReview = [];
+              for (const pull of pulls) {
+                const pull_number = pull.number;
+                const replies = [];
+                const approvals = [];
+                const note = (user, date, state) => {
+                  const at = Date.parse(date);
+                  if (same(user?.login, login)) theirs.push(at);
+                  else if (user && user.type !== 'Bot') (state === 'approved' ? approvals : replies).push({ user: user.login, at, state });
+                };
+                const [events, comments, pushedAt] = await Promise.all([
+                  timeline(pull_number),
+                  // The timeline leaves out replies in review threads.
+                  github.paginate(github.rest.pulls.listReviewComments, { owner, repo, pull_number, per_page: 100 }),
+                  lastPush(login, pull),
+                ]);
+                theirs.push(pushedAt);
+                for (const e of events) {
+                  if (e.event === 'commented') note(e.actor, e.created_at);
+                  // A dismissed review asks for nothing any more.
+                  if (e.event === 'reviewed' && e.state !== 'dismissed') note(e.user, e.submitted_at, e.state);
+                }
+                for (const c of comments) note(c.user, c.created_at);
+                // A draft is not waiting on a maintainer.
+                if (!pull.isDraft) inReview.push({ replies, approvals });
+              }
+              const lastActive = Math.max(...theirs);
+              const unansweredSince = [];
+              for (const { replies, approvals } of inReview) {
+                // A maintainer's approval settles earlier comments, but a change
+                // request stands until the same reviewer approves.
+                const settledBy = [];
+                for (const approval of approvals) {
+                  if (await canWrite(approval.user)) settledBy.push(approval);
+                }
+                const unanswered = replies
+                  .filter(r => r.at > lastActive && !settledBy.some(a =>
+                    a.at > r.at && (r.state !== 'changes_requested' || same(a.user, r.user))))
+                  .sort((a, b) => a.at - b.at);
+                let first = null;
+                for (const reply of unanswered) {
+                  if (await canWrite(reply.user)) {
+                    first = reply;
+                    break;
+                  }
+                }
+                // This one is waiting on a maintainer, whatever the others need.
+                if (!first) return false;
+                unansweredSince.push(first.at);
+              }
+              const waitingSince = unansweredSince.length > 0 ? Math.max(...unansweredSince) : lastActive;
+              return Date.now() - waitingSince >= silentDays * DAY_MS;
+            };
+
+            // One of: mine, free, active (someone else has it), contested.
+            const check = async (issue) => {
+              const assignees = issue.assignees.nodes.map(a => a.login);
+              if (assignees.some(a => same(a, author))) return { issue, status: 'mine' };
+
+              // includeClosedPrs: false still returns merged pull requests.
+              const others = issue.closedByPullRequestsReferences.nodes.filter(p =>
+                p.state === 'OPEN' && p.author && !same(p.author.login, author) && same(p.repository.nameWithOwner, here));
+              const holders = new Map();
+              for (const login of assignees) holders.set(login.toLowerCase(), { login, assigned: true });
+              for (const p of others.filter(o => o.number < number)) {
+                const key = p.author.login.toLowerCase();
+                if (!holders.has(key)) holders.set(key, { login: p.author.login, assigned: false });
+              }
+              if (holders.size === 0) return { issue, status: 'free' };
+
+              const events = await timeline(issue.number);
+              const described = [];
+              let active = false;
+              for (const { login, assigned } of holders.values()) {
+                const pulls = others.filter(p => same(p.author.login, login));
+                const since = pulls.map(p => Date.parse(p.createdAt));
+                let first = pulls.some(p => p.number < number);
+                if (assigned) {
+                  const claims = events
+                    .filter(e => e.event === 'assigned' && same(e.assignee?.login, login))
+                    .map(e => Date.parse(e.created_at));
+                  const claimedAt = claims.length ? Math.max(...claims) : 0;
+                  since.push(claimedAt);
+                  first = first || claimedAt < openedAt;
+                }
+                if (first && !await isSilent(login, events, pulls, Math.max(...since))) active = true;
+                const where = pulls.map(p => `#${p.number}`).join(', ');
+                described.push(assigned
+                  ? `assigned to ${login}${where ? `, who has ${where} open for it` : ''}`
+                  : `already being worked on by ${login} in ${where}`);
+              }
+              return { issue, status: active ? 'active' : 'contested', holders: described.join(', and ') };
+            };
+
+            const checked = [];
+            for (const issue of issues) checked.push(await check(issue));
+
+            // Links that still do not match the body may be missing an issue nobody
+            // has, so leave those to a maintainer as well.
+            if (!handedOver && settled() && checked.every(c => c.status === 'active')) {
+              const { data: latest } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+              if (latest.state !== 'open' || latest.body !== pr.body || latest.base.ref !== pr.base.ref) {
+                core.info('Pull request changed during the check; the run for that change decides');
+                return;
+              }
+              await report('closed', [
+                `Thanks for the pull request, @${author}. Someone is already working on this, so I am closing it to avoid two people doing the same work:`,
+                '',
+                ...checked.map(c => `- #${c.issue.number} is ${c.holders}.`),
+                '',
+                'If you have something to add, a comment on the existing work is very welcome. If you think this one should go ahead instead, say why here and a maintainer can reopen it.',
+                '',
+                `To find something nobody has started, see [Finding work](${guide}#finding-work). Comment \`/assign\` on an issue **before** you start and it is yours.`,
+              ]);
+              await github.rest.pulls.update({ owner, repo, pull_number: number, state: 'closed' });
+              core.info(`Closed: ${checked.map(c => `#${c.issue.number} is ${c.holders}`).join('; ')}`);
+              return;
+            }
+
+            // Same rules as /assign. Returns the line that tells the author.
+            const claim = async (issue) => {
+              const name = `#${issue.number}`;
+              const state = issue.labels.nodes.map(l => l.name).filter(n => stateLabels.includes(n));
+              const ownIssue = same(issue.author?.login, author) && !state.includes(process.env.BLOCKED_LABEL);
+              if (!state.includes(process.env.READY_LABEL) && !ownIssue) {
+                return {
+                  line: `${name} is not \`${process.env.READY_LABEL}\` yet${state.length ? ` (it is \`${state.join('`, `')}\`)` : ''}, so I have not assigned it to you. A maintainer still has to confirm the change is wanted and can start. Once it is \`${process.env.READY_LABEL}\`, comment \`/assign\` on it.`,
+                };
+              }
+              if (!exemptTypes.includes(issue.issueType?.name)) {
+                const open = await github.paginate(github.rest.issues.listForRepo, {
+                  owner, repo, assignee: author, state: 'open', per_page: 100,
+                });
+                // Match the assignee too: the API reads a user named "none" as unassigned.
+                const held = open.filter(i => !i.pull_request && !exemptTypes.includes(i.type?.name) &&
+                  (i.assignees || []).some(a => same(a.login, author)));
+                if (held.length >= limit) {
+                  return {
+                    line: `${name} is not assigned to you, because you already have ${held.length} open issues and the [limit](${guide}#work-in-progress-limit) is ${limit}: ${held.map(i => `#${i.number}`).join(', ')}. Finish one or release it with \`/unassign\`, then comment \`/assign\` on ${name}.`,
+                  };
+                }
+              }
+              const { data: updated } = await github.rest.issues.addAssignees({
+                owner, repo, issue_number: issue.number, assignees: [author],
+              });
+              // GitHub drops a user it cannot assign without an error, which
+              // includes anyone outside the project who has not commented.
+              if (!updated.assignees.some(a => same(a.login, author))) {
+                return {
+                  line: `${name} is not assigned to anyone, and GitHub does not let me assign it to you until you comment on it. Please comment \`/assign\` on ${name} so nobody else starts the same work.`,
+                };
+              }
+              core.info(`Assigned ${name} to ${author}`);
+              const caveat = state.includes(process.env.READY_LABEL) ? '' : ` It is not \`${process.env.READY_LABEL}\` yet, so a maintainer may still decide the change is not wanted.`;
+              return { line: `${name} was not assigned to anyone, so I have assigned it to you.${caveat}`, assigned: true };
+            };
+
+            const lines = [];
+            let claimed = false;
+            for (const c of checked.filter(c => c.status === 'free')) {
+              const { line, assigned } = await claim(c.issue);
+              lines.push(`- ${line}`);
+              claimed = claimed || Boolean(assigned);
+            }
+            const contested = checked.filter(c => c.holders);
+            for (const c of contested) lines.push(`- #${c.issue.number} is ${c.holders}.`);
+
+            if (lines.length === 0) {
+              // The author has every linked issue. Only correct a comment that
+              // asked for something; one that announced the claim still holds.
+              if (leftover.length || (existing && !existing.body.includes('<!-- claimed -->'))) {
+                await report('settled', [`You are assigned to ${issues.map(i => `#${i.number}`).join(', ')}, @${author}.${leftover.length ? '' : ' Nothing more to do here.'}`, ...(leftover.length ? ['', ...leftover] : [])]);
+              }
+            } else {
+              const body = [`Thanks for the pull request, @${author}.`, '', ...lines, ...leftover];
+              if (contested.length) {
+                body.push('', 'Two people are now working on the same thing, so a maintainer will decide how to go forward and then remove the `' + process.env.COMPETING_LABEL + '` label. This pull request stays open until then.');
+              }
+              if (claimed) {
+                body.push('', `Next time, comment \`/assign\` on the issue **before** you start, so nobody else picks up the same work. If you stop working on it, comment \`/unassign\` on it. See ${claiming}.`);
+              } else if (!contested.length) {
+                body.push('', `See ${claiming}.`);
+              }
+              await report(contested.length ? 'contested' : claimed ? 'claimed' : 'unclaimed', body);
+              if (contested.length && !hasLabel && !decided) {
+                await github.rest.issues.addLabels({
+                  owner, repo, issue_number: number, labels: [process.env.COMPETING_LABEL],
+                });
+              }
+            }
+
+            if (!contested.length) await dropLabel();

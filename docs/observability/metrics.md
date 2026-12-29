@@ -203,7 +203,7 @@ The dashboard can be imported directly into Grafana or deployed using the genera
 Use the following steps to setup and use the dashboard locally:
 
 1. Move to the `operator` directory.
-2. Run the follwing commands:
+2. Run the following commands:
 
 ```bash
 #!/bin/bash
