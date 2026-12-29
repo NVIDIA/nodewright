@@ -1,0 +1,121 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: upgrade-budget
+  labels:
+    pool: interrupt
+spec:
+  concurrent: false
+  timeouts:
+    assert: 180s
+  steps:
+  - name: install-on-both-workers
+    try:
+    - script:
+        content: |
+          ../nodewright-cli reset upgrade-budget --confirm
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-budget
+          spec:
+            nodeSelectors:
+              matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [kind-worker, kind-worker2]
+            interruptionBudget:
+              count: 1
+            packages:
+              alpha:
+                version: "2.0.0"
+                image: ghcr.io/nvidia/skyhook/agentless
+                interrupt:
+                  type: service
+                  services: [cron]
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-budget
+          status:
+            status: complete
+            completeNodes: 2/2
+            packageList: alpha:2.0.0
+  - name: upgrade-one-worker-at-a-time
+    try:
+    - script:
+        timeout: 180s
+        content: |
+          set -eu
+          kubectl patch nodewright upgrade-budget --type=merge -p '{"spec":{"packages":{"alpha":{"version":"2.0.1"}}}}'
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import time
+
+          selector = "kubernetes.io/hostname in (kind-worker,kind-worker2)"
+          label = "nodewright.nvidia.com/status_upgrade-budget"
+          seen_cordoned = set()
+          waiting = None
+          while True:
+              # Read both workers in one snapshot so a handoff cannot look like two interruptions.
+              nodes = json.loads(subprocess.check_output(["kubectl", "get", "nodes", "-l", selector, "-o", "json"]))["items"]
+              active = set()
+              statuses = {}
+              for node in nodes:
+                  name = node["metadata"]["name"]
+                  statuses[name] = node["metadata"]["labels"].get(label)
+                  if node["spec"].get("unschedulable"):
+                      seen_cordoned.add(name)
+                      active.add(name)
+                  if statuses[name] == "in_progress":
+                      active.add(name)
+
+              if len(statuses) != 2 or len(active) > 1:
+                  raise SystemExit(f"Expected two workers and at most one busy worker, got {statuses}, busy={active}")
+              if waiting is None and set(statuses.values()) == {"in_progress", "waiting"}:
+                  waiting = next(name for name, status in statuses.items() if status == "waiting")
+              if waiting and active - {waiting} and statuses.get(waiting) != "waiting":
+                  raise SystemExit(f"{waiting} stopped waiting before the first worker finished, got {statuses}")
+
+              # Both nodes can still show the previous version as complete just after the patch.
+              if len(seen_cordoned) == 2 and not active and set(statuses.values()) == {"complete"}:
+                  if waiting is None:
+                      raise SystemExit("Neither worker waited while the other upgraded")
+                  break
+              time.sleep(1)
+          PY
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-budget
+          status:
+            observedGeneration: 2
+            status: complete
+            completeNodes: 2/2
+            packageList: alpha:2.0.1
