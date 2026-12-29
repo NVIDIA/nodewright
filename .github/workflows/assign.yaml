@@ -24,6 +24,10 @@
 # user at a time. /unassign only ever removes the commenter and is refused
 # when they are not currently assigned, so nobody can drop another's claim.
 #
+# Open pull requests: /assign is refused when someone else already has an open
+# pull request that closes the issue, unless the target opened theirs first. A
+# commenter with write access can still assign.
+#
 # Work-in-progress limit (CONTRIBUTING.md#work-in-progress-limit): /assign is
 # refused when the target already has MAX_ASSIGNED_ISSUES open issues assigned
 # in this repo. Issues whose type is in EXEMPT_ISSUE_TYPES (Epic, Initiative)
@@ -49,7 +53,7 @@
 #
 # issue_comment always runs in the base-repo context with the base-repo
 # token, so there is no fork/pwn-request exposure here: the job only needs
-# `issues: write` and never checks out untrusted code. GitHub's addAssignees
+# `issues: write` and `pull-requests: read`, and never checks out untrusted code. GitHub's addAssignees
 # silently ignores users who are not assignable (only the commenter/self,
 # prior commenters on the issue, users with write access, or org members
 # with read access can be assigned); we detect and report those.
@@ -64,7 +68,8 @@ permissions:
   contents: read
 
 env:
-  # Keep in step with the limit stated in CONTRIBUTING.md and .claude/CLAUDE.md.
+  # Keep in step with the limit stated in CONTRIBUTING.md and .claude/CLAUDE.md,
+  # and in pr-issue-claim.yaml.
   MAX_ASSIGNED_ISSUES: 3
   # Comma-separated issue type names that neither count toward the limit nor
   # are blocked by it.
@@ -92,7 +97,8 @@ jobs:
     # comments queue here, and queue: max because the default keeps a single
     # pending run and cancels the one it replaces, which would drop a command.
     # The group is shared with triage.yaml's jobs, which also change state
-    # labels, so a claim never interleaves with a label change on the issue.
+    # labels, and with pr-issue-claim.yaml, which also assigns, so a claim never
+    # interleaves with a label change or another claim on the issue.
     concurrency:
       group: issue-state
       cancel-in-progress: false
@@ -101,6 +107,8 @@ jobs:
     permissions:
       # Needed to update issue assignees and post status comments back.
       issues: write
+      # Finds open pull requests that close the issue.
+      pull-requests: read
     timeout-minutes: 5
     steps:
 
@@ -198,25 +206,26 @@ jobs:
             const contributingLink = `[CONTRIBUTING.md](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/blob/HEAD/CONTRIBUTING.md#claiming-an-issue)`;
             let promoteToReady = false;
             let authorClaimBeforeReady = false;
+            // The endpoint answers 200 (read or none) for any existing user,
+            // so a 404 means the login is gone, e.g. renamed while this run
+            // sat in the queue. Treat it as no access rather than failing.
+            let permission = 'none';
+            try {
+              ({ data: { permission } } = await github.rest.repos.getCollaboratorPermissionLevel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                username: commenter,
+              }));
+            } catch (err) {
+              if (err.status !== 404) throw err;
+            }
+            // permission is the legacy summary: maintain reports as write,
+            // triage as read.
+            const canWrite = ['admin', 'write'].includes(permission);
             if (!state.includes(readyLabel)) {
-              // The endpoint answers 200 (read or none) for any existing user,
-              // so a 404 means the login is gone, e.g. renamed while this run
-              // sat in the queue. Treat it as no access rather than failing.
-              let permission = 'none';
-              try {
-                ({ data: { permission } } = await github.rest.repos.getCollaboratorPermissionLevel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  username: commenter,
-                }));
-              } catch (err) {
-                if (err.status !== 404) throw err;
-              }
               const selfClaim = target.toLowerCase() === commenter.toLowerCase();
               const isAuthor = freshIssue.user?.login.toLowerCase() === commenter.toLowerCase();
-              // permission is the legacy summary: maintain reports as write,
-              // triage as read.
-              if (['admin', 'write'].includes(permission)) {
+              if (canWrite) {
                 core.info(`${commenter} has ${permission} access; claiming past state ${state.join(', ') || 'none'}`);
                 promoteToReady = undecided;
               } else if (selfClaim && isAuthor && !state.includes(blockedLabel)) {
@@ -240,6 +249,43 @@ jobs:
                     `Comment \`/assign\` again once a maintainer marks it \`${readyLabel}\`. ` +
                       'The person who opened an issue can claim it for themselves unless it is blocked. ' +
                       `See ${contributingLink}.`,
+                  ].join('\n'),
+                });
+                return;
+              }
+            }
+
+            if (!canWrite) {
+              const { repository } = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $number) {
+                      closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
+                        nodes {
+                          number
+                          state
+                          author { login }
+                          repository { nameWithOwner }
+                        }
+                      }
+                    }
+                  }
+                }`, { owner: context.repo.owner, repo: context.repo.repo, number: context.issue.number });
+              const thisRepo = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
+              // includeClosedPrs: false still returns merged pull requests.
+              const pulls = repository.issue.closedByPullRequestsReferences.nodes
+                .filter(p => p.state === 'OPEN' && p.author && p.repository.nameWithOwner.toLowerCase() === thisRepo);
+              const isTarget = p => p.author.login.toLowerCase() === target.toLowerCase();
+              const targetFirst = Math.min(...pulls.filter(isTarget).map(p => p.number));
+              const earlier = pulls.filter(p => !isTarget(p) && p.number < targetFirst);
+              if (earlier.length) {
+                core.info(`Open pull requests already close this issue: ${earlier.map(p => p.number).join(', ')}; refusing`);
+                await github.rest.issues.createComment({
+                  ...common,
+                  body: [
+                    `Someone is already working on this issue: ${earlier.map(p => `#${p.number} from ${p.author.login}`).join(', ')}.`,
+                    '',
+                    `If that work looks abandoned, say so here and a maintainer can assign the issue. See ${contributingLink}.`,
                   ].join('\n'),
                 });
                 return;
