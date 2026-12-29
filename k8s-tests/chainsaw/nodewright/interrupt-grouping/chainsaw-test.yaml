@@ -23,17 +23,10 @@ metadata:
     pool: interrupt
 spec:
   catch:
-      ## if errors, print the most important info
-    - get:
-        apiVersion: v1
-        kind: Node
-        selector: nodewright.nvidia.com/test-node=skyhooke2e
-        format: yaml
-    - get:
-        apiVersion: nodewright.nvidia.com/v1alpha1
-        kind: NodeWright
-        name: interrupt-grouping
-        format: yaml
+  - script:
+      content: |
+        kubectl get nodewright interrupt-grouping interrupt-per-node --ignore-not-found -o yaml --request-timeout=10s
+        kubectl get nodes kind-worker kind-worker2 -o yaml --request-timeout=10s
   timeouts:
     assert: 180s ## needs buffer since it fights with the interrupt test for cordoning nodes
   steps:
