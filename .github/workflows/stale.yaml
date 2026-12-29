@@ -31,6 +31,7 @@
 #   - help wanted: Kept open to stay available for outside contributors
 #   - blocked: Waiting on something outside the issue, not abandoned
 #   - do-not-merge: PRs won't be closed
+#   - competing-pr: PRs waiting on a maintainer to choose between them
 
 name: Stale Issues and PRs
 
@@ -79,7 +80,7 @@ jobs:
             If this work is no longer needed, it's okay to let it close.
           days-before-pr-stale: 14
           stale-pr-label: 'lifecycle/stale'
-          exempt-pr-labels: 'lifecycle/frozen,do-not-merge'
+          exempt-pr-labels: 'lifecycle/frozen,do-not-merge,competing-pr'
 
           close-issue-message: |
             This issue was automatically closed due to inactivity after being marked as stale.

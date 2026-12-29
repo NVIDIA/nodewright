@@ -70,7 +70,7 @@
 # removing the last one puts needs-triage back. assign.yaml lets anyone claim a
 # ready issue. The names are repeated in each of these; change them together:
 #   - workflows/triage.yaml: env, and the literals in the state job's if:
-#   - workflows/assign.yaml: env
+#   - workflows/assign.yaml and workflows/pr-issue-claim.yaml: env
 #   - workflows/stale.yaml: exempt-issue-labels and only-issue-labels
 #   - ISSUE_TEMPLATE/*.yml: the labels: key (needs-triage)
 #   - CONTRIBUTING.md (Issue states, Finding work) and .claude/CLAUDE.md
@@ -145,6 +145,11 @@
 - name: "do-not-merge"
   color: "b60205"
   description: "PR should not be merged in its current state"
+
+# Also exempts a PR from stale.yaml and inactive-pr-reminder.yaml.
+- name: "competing-pr"
+  color: "fbca04"
+  description: "Someone else already has the linked issue; a maintainer chooses which PR goes ahead"
 
 - name: "needs-rebase"
   color: "b60205"
