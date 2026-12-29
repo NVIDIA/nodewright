@@ -3548,6 +3548,50 @@ var _ = Describe("Compartment Status Tests", func() {
 			}
 		})
 
+		It("reports paused complete nodes as not ready and ready again after resume", func() {
+			node := wrapperMock.NewMockSkyhookNode(GinkgoT())
+			node.EXPECT().IsComplete().Return(true).Maybe()
+			node.EXPECT().GetNode().Return(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}).Maybe()
+
+			skyhook := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test-skyhook",
+					Generation: 7,
+					Annotations: map[string]string{
+						v1alpha1.METADATA_PREFIX + "/pause": annotationTrueValue,
+					},
+				},
+				Status: v1alpha1.NodeWrightStatus{
+					Status: v1alpha1.StatusPaused,
+					NodeStatus: map[string]v1alpha1.Status{
+						"node-a": v1alpha1.StatusComplete,
+					},
+				},
+			}
+			skyhookNodes := &skyhookNodes{
+				skyhook:     wrapper.NewSkyhookWrapper(skyhook),
+				nodes:       []wrapper.SkyhookNode{node},
+				priorStatus: v1alpha1.StatusComplete,
+			}
+
+			Expect(skyhookNodes.UpdateCondition(testLogger)).To(BeTrue())
+
+			ready := findSkyhookStatusCondition(skyhook.Status.Conditions, wrapper.SkyhookConditionReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("Paused"))
+
+			delete(skyhook.Annotations, v1alpha1.METADATA_PREFIX+"/pause")
+			skyhook.Status.Status = v1alpha1.StatusComplete
+
+			Expect(skyhookNodes.UpdateCondition(testLogger)).To(BeTrue())
+
+			ready = findSkyhookStatusCondition(skyhook.Status.Conditions, wrapper.SkyhookConditionReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+			Expect(ready.Reason).To(Equal("NodesConverged"))
+		})
+
 		It("summarizes per-node progress in the Ready condition message", func() {
 			node1 := wrapperMock.NewMockSkyhookNode(GinkgoT())
 			node1.EXPECT().IsComplete().Return(true).Maybe()
