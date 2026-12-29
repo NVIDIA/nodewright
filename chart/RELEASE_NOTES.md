@@ -12,6 +12,7 @@ For the full commit-level log see CHANGELOG.md.
 ### New Features
 
 - **Opt-in taint at registration (`runtimeRequired.taintAtRegistration.enabled`)** ([#901](https://github.com/NVIDIA/nodewright/issues/901)). For clusters that cannot pre-taint nodes, the kube-apiserver applies the runtime-required taint to a new node as it registers, through a MutatingAdmissionPolicy the chart renders, so nothing can schedule on it before the operator's `autoTaintNewNodes` would. It covers nodes whose NodeWright selector matches the labels they register with. Off by default, and an install that leaves it unset renders exactly as before. Enabling it requires Kubernetes 1.36 or newer. The operator's new `nodewright_reconcile_auto_taints_total` metric counts the nodes it still had to taint itself. See [Tainting at registration](../docs/user-guide/runtime-required.md#tainting-at-registration).
+- **Optional ServiceMonitor (`metrics.serviceMonitor.enabled`)** ([#1180](https://github.com/NVIDIA/nodewright/issues/1180)). Lets the Prometheus Operator scrape the operator's metrics. Off by default. It needs the ServiceMonitor CRD in the cluster, and the Prometheus ServiceAccount bound through `metrics.addServiceAccountBinding`, `metrics.serviceAccountName` and `metrics.serviceAccountNamespace`. See [Prometheus Operator (ServiceMonitor)](../docs/observability/metrics.md#prometheus-operator-servicemonitor).
 
 ## chart/v0.22.0 - 2026-11-26
 
