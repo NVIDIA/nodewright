@@ -2153,6 +2153,28 @@ func (r *SkyhookReconciler) saveNodeChanges(ctx context.Context, original *corev
 	})
 }
 
+// setsNodeConditions reports whether the NodeWright's node conditions may still be set. Deletion
+// cleanup removes them just before it releases the finalizer, but the cache can go on showing the
+// NodeWright with the finalizer for a moment after that, and without it for as long as another
+// controller's finalizer keeps it. Setting them again then would leave them on the node for good,
+// so a NodeWright being deleted is read from the apiserver.
+func (r *SkyhookReconciler) setsNodeConditions(ctx context.Context, nw *v1alpha1.NodeWright) (bool, error) {
+	if nw.DeletionTimestamp.IsZero() {
+		return true, nil
+	}
+	if releasedOnDeletion(nw) {
+		return false, nil
+	}
+	live := &v1alpha1.NodeWright{}
+	if err := uncachedReader(r.uncached, r.Client).Get(ctx, client.ObjectKeyFromObject(nw), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading NodeWright %s before setting its node conditions: %w", nw.Name, err)
+	}
+	return !releasedOnDeletion(live), nil
+}
+
 // SaveNodesAndSkyhook saves nodes and skyhook and will update the events if the skyhook status changes
 func (r *SkyhookReconciler) SaveNodesAndSkyhook(ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes) (bool, []error) {
 	saved := false
@@ -2169,6 +2191,11 @@ func (r *SkyhookReconciler) SaveNodesAndSkyhook(ctx context.Context, clusterStat
 		}
 		skyhook.GetSkyhook().VersionChangeResetPending = false
 		saved = true
+	}
+
+	setConditions, err := r.setsNodeConditions(ctx, skyhook.GetSkyhook().NodeWright)
+	if err != nil {
+		errs = append(errs, err)
 	}
 
 	for _, node := range skyhook.GetNodes() {
@@ -2202,7 +2229,9 @@ func (r *SkyhookReconciler) SaveNodesAndSkyhook(ctx context.Context, clusterStat
 		// the patch body, where the apiserver reads it as a precondition — turning every
 		// concurrent write into a 409 that suppresses the whole Skyhook's status update.
 		statusBase := node.GetNode().DeepCopy()
-		node.UpdateCondition()
+		if setConditions {
+			node.UpdateCondition()
+		}
 		if node.Changed() {
 			// conditions are in status
 			err := r.Status().Patch(ctx, node.GetNode(), client.StrategicMergeFrom(statusBase))
@@ -2890,7 +2919,7 @@ func (r *SkyhookReconciler) IsDrained(ctx context.Context, skyhookNode wrapper.S
 // For Skyhooks with UninstallEnabled packages, this uses a multi-reconcile flow:
 // Phase 1: trigger uninstall for enabled packages, return false to requeue
 // Phase 2: check completion, requeue if still in progress
-// Phase 3: cleanup (zero metrics, uncordon, remove SCR metadata, remove finalizer)
+// Phase 3: cleanup (zero metrics, remove node conditions, uncordon, remove SCR metadata, remove finalizer)
 func (r *SkyhookReconciler) HandleFinalizer(ctx context.Context, skyhook SkyhookNodes, clusterState *clusterState) (bool, error) {
 	if skyhook.GetSkyhook().DeletionTimestamp.IsZero() { // if not deleted, and does not have our finalizer, add it
 		if !controllerutil.ContainsFinalizer(skyhook.GetSkyhook().NodeWright, SkyhookFinalizer) {
@@ -3053,19 +3082,8 @@ func (r *SkyhookReconciler) HandleFinalizer(ctx context.Context, skyhook Skyhook
 					// A metadata patch can refresh the object with a replacement node's UID.
 					taintCandidates = append(taintCandidates, corev1.ObjectReference{Name: current.Name, UID: current.UID})
 				}
-				patch := client.StrategicMergeFrom(current.DeepCopy())
-
-				node.Uncordon()
-				node.CleanupSCRMetadata()
-
-				// if this doesn't change the node then don't patch
-				if !node.Changed() {
-					continue
-				}
-
-				err := r.Patch(ctx, node.GetNode(), patch)
-				if err != nil {
-					errs = append(errs, fmt.Errorf("error patching node [%s] in finalizer: %w", node.GetNode().Name, err))
+				if err := r.cleanupNodeOnDelete(ctx, node); err != nil {
+					errs = append(errs, err)
 				}
 			}
 
@@ -3105,6 +3123,49 @@ func (r *SkyhookReconciler) HandleFinalizer(ctx context.Context, skyhook Skyhook
 		}
 	}
 	return false, nil
+}
+
+// cleanupNodeOnDelete removes the deleted NodeWright's node conditions, cordon and metadata from
+// the node. The conditions go first: if that write fails, the node is left as the NodeWright
+// selected it, so the next pass retries all of it.
+func (r *SkyhookReconciler) cleanupNodeOnDelete(ctx context.Context, node wrapper.SkyhookNode) error {
+	if owned := node.ConditionTypes(); len(owned) > 0 {
+		patch, err := removeConditionsPatch(owned)
+		if err != nil {
+			return fmt.Errorf("error building the condition removal for node [%s] in finalizer: %w", node.GetNode().Name, err)
+		}
+		if err := r.Status().Patch(ctx, node.GetNode(), patch); err != nil {
+			return fmt.Errorf("error removing conditions from node [%s] in finalizer: %w", node.GetNode().Name, err)
+		}
+	}
+
+	patch := client.StrategicMergeFrom(node.GetNode().DeepCopy())
+
+	node.Uncordon()
+	node.CleanupSCRMetadata()
+
+	// if this doesn't change the node then don't patch
+	if node.Changed() {
+		if err := r.Patch(ctx, node.GetNode(), patch); err != nil {
+			return fmt.Errorf("error patching node [%s] in finalizer: %w", node.GetNode().Name, err)
+		}
+	}
+	return nil
+}
+
+// removeConditionsPatch deletes each of the given node conditions by type and leaves every other
+// condition as the apiserver has it. A diff against the node as read would send a list the removal
+// left empty as null, which clears every condition, including any the kubelet added since the read.
+func removeConditionsPatch(conditionTypes []corev1.NodeConditionType) (client.Patch, error) {
+	deletes := make([]map[string]string, 0, len(conditionTypes))
+	for _, t := range conditionTypes {
+		deletes = append(deletes, map[string]string{"type": string(t), "$patch": "delete"})
+	}
+	data, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": deletes}})
+	if err != nil {
+		return nil, err
+	}
+	return client.RawPatch(types.StrategicMergePatchType, data), nil
 }
 
 // HasNonInterruptWork returns true and the list of running or pending pod names if pods are running on the node that match the SCR selector

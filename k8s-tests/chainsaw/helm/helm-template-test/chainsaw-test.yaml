@@ -895,6 +895,103 @@ spec:
           "(contains($stdout, 'kind: ClusterRoleBinding'))": true
           "(contains($stdout, 'name: prometheus'))": true
 
+  - name: service-monitor-disabled-by-default
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        content: |
+          helm template test-release ${CHART} -n nodewright \
+            -s templates/metrics-servicemonitor.yaml
+        check:
+          ($error != null): true
+          (contains($stderr, 'could not find template')): true
+
+  ## Prometheus sends its token to every Service the monitor selects, so the
+  ## selector is compared as a whole, and against the Services the chart renders.
+  ## A Service with the same labels but another name must be dropped by the
+  ## relabeling. Prometheus anchors the regex, hence grep -x.
+  - name: service-monitor-enabled
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        - name: CHAINSAW_BIN
+          value: ($CHAINSAW_BIN)
+        content: |
+          set -e
+          render() {
+            template=$1
+            shift
+            helm template test-release ${CHART} -n monitored \
+              --set nameOverride=acme \
+              --set metrics.serviceMonitor.enabled=true \
+              --set metrics.serviceMonitor.labels.release=prom \
+              -s "templates/${template}" "$@"
+          }
+          render metrics-servicemonitor.yaml > /tmp/service-monitor.yaml
+          cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+            --resource /tmp/service-monitor.yaml --file - --no-color --timeout 5s
+          apiVersion: monitoring.coreos.com/v1
+          kind: ServiceMonitor
+          metadata:
+            name: acme-controller-manager-metrics-monitor
+            namespace: monitored
+            labels:
+              app.kubernetes.io/instance: test-release
+              release: prom
+          spec:
+            (namespaceSelector == null): true
+            (length(endpoints)): 1
+            endpoints:
+            - path: /metrics
+              port: metrics
+              scheme: https
+              bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+              tlsConfig:
+                insecureSkipVerify: true
+              (length(relabelings)): 1
+              relabelings:
+              - action: keep
+                (sourceLabels == ['__meta_kubernetes_service_name']): true
+                regex: acme-controller-manager-metrics-service
+            selector:
+              (length(matchLabels)): 3
+              matchLabels:
+                app.kubernetes.io/component: metrics
+                app.kubernetes.io/part-of: acme
+                control-plane: controller-manager
+          EXPECTED
+          render metrics-service.yaml > /tmp/metrics-service.yaml
+          render metrics-service.yaml --set fullnameOverride=not-acme > /tmp/other-service.yaml
+          for service in metrics-service other-service; do
+            cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+              --resource "/tmp/${service}.yaml" --file - --no-color --timeout 5s
+          apiVersion: v1
+          kind: Service
+          metadata:
+            namespace: monitored
+            labels:
+              app.kubernetes.io/component: metrics
+              app.kubernetes.io/part-of: acme
+              control-plane: controller-manager
+          spec:
+            ports:
+            - name: metrics
+          EXPECTED
+          done
+          regex=$(sed -n 's/^ *regex: //p' /tmp/service-monitor.yaml)
+          sed -n 's/^  name: //p' /tmp/metrics-service.yaml | grep -Eqx "${regex}"
+          other=$(sed -n 's/^  name: //p' /tmp/other-service.yaml)
+          test "${other}" = not-acme-controller-manager-metrics-service
+          if echo "${other}" | grep -Eqx "${regex}"; then
+            echo "relabeling keeps ${other}" >&2
+            exit 1
+          fi
+          render webhook-service.yaml | grep -q 'app.kubernetes.io/component: webhook'
+
   ## ── Cleanup job scheduling parity ───────────────────────────────────
   ## These tests render a single Job template with -s (--show-only), then
   ## assert its pod spec. The maintenance/hook jobs (pre-delete cleanup,
