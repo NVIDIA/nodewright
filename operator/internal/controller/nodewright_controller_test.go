@@ -6449,6 +6449,79 @@ var _ = Describe("HandleMigrations status persistence", func() {
 	})
 })
 
+var _ = Describe("HandleMigrations with an existing over-long NodeWright", func() {
+	It("does not block reconciliation of another NodeWright", func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(skyhookv1.AddToScheme(scheme)).To(Succeed())
+
+		legacy := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        strings.Repeat("a", v1alpha1.MaxNodeWrightNameLength()+1),
+				Generation:  1,
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version": version.VERSION},
+			},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "legacy"}},
+				Packages: v1alpha1.Packages{
+					"pkg-a": {PackageRef: v1alpha1.PackageRef{Name: "pkg-a", Version: "1.0.0"}, Image: "example/a"},
+				},
+			},
+		}
+		healthy := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "healthy-neighbor",
+				Generation:  1,
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version": version.VERSION},
+			},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "healthy"}},
+				Packages: v1alpha1.Packages{
+					"pkg-a": {PackageRef: v1alpha1.PackageRef{Name: "pkg-a", Version: "1.0.0"}, Image: "example/a"},
+				},
+			},
+		}
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name:        "healthy-node",
+			Labels:      map[string]string{"pool": "healthy"},
+			Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version_" + healthy.Name: version.VERSION},
+		}}
+
+		c := newFakeClientBuilder().WithScheme(scheme).WithObjects(legacy, healthy, node).
+			WithStatusSubresource(&v1alpha1.NodeWright{}, &corev1.Node{}).
+			WithIndex(&corev1.Pod{}, fieldSelectorNodeName, indexPodByNodeName).
+			Build()
+		opts := SkyhookOperatorOptions{
+			Namespace:            "default",
+			MaxInterval:          10 * time.Minute,
+			CopyDirRoot:          "/var/lib/skyhook",
+			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
+			AgentImage:           "ghcr.io/nvidia/nodewright/agent:latest",
+			LegacyCleanupDelay:   24 * time.Hour,
+			JobOperatorOptions: JobOperatorOptions{
+				JobTTLSucceeded: time.Hour,
+				JobTTLFailed:    24 * time.Hour,
+				JobStageTimeout: time.Hour,
+				JobBackoffLimit: 3,
+			},
+		}
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), opts)
+		Expect(err).ToNot(HaveOccurred())
+
+		for range 12 {
+			_, err := r.Reconcile(ctx, globalReconcileKey)
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		jobs := &batchv1.JobList{}
+		Expect(c.List(ctx, jobs)).To(Succeed())
+		Expect(jobs.Items).ToNot(BeEmpty(), "the healthy NodeWright must still be reconciled")
+		Expect(jobs.Items[0].Labels[nameLabel]).To(Equal(healthy.Name))
+	})
+})
+
 var _ = Describe("Reconcile continues past a reboot-tracking write failure", func() {
 	const name = "reboot-write-failure-sh"
 	pkgRef := v1alpha1.PackageRef{Name: "tuning", Version: "1.0.0"}
