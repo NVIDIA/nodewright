@@ -245,6 +245,17 @@ metrics:
   addServiceAccountBinding: false
   serviceAccountName: prometheus
   serviceAccountNamespace: monitoring
+  ## serviceMonitor: render a ServiceMonitor, so the Prometheus Operator scrapes the
+  ## metrics Service. Needs the ServiceMonitor CRD (monitoring.coreos.com/v1) in the
+  ## cluster. Prometheus also needs access to /metrics, otherwise every scrape is
+  ## refused with a 403: name its ServiceAccount in the three values above.
+  ## See docs/observability/metrics.md.
+  serviceMonitor:
+    enabled: false
+    ## labels: extra labels for the ServiceMonitor, for a Prometheus that selects
+    ## monitors by label. kube-prometheus-stack selects `release: <its release name>`
+    ## by default.
+    labels: {}
 
 ## limitRange: is the limit range for the operator controller.
 ## This sets for all containers in the namespace.

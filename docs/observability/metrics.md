@@ -250,6 +250,30 @@ Use the file [prometheus_values.yaml](prometheus_values.yaml) as an example of c
 helm install prometheus prometheus-community/prometheus -f ../docs/observability/prometheus_values.yaml
 ```
 
+### Prometheus Operator (ServiceMonitor)
+
+If the [Prometheus Operator](https://prometheus-operator.dev/) runs your Prometheus, the chart can render a `ServiceMonitor` for the metrics Service. It is off by default. This example is for [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) installed as release `kube-prometheus-stack` in the `monitoring` namespace:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  addServiceAccountBinding: true
+  serviceAccountName: kube-prometheus-stack-prometheus
+  serviceAccountNamespace: monitoring
+```
+
+* **The ServiceMonitor CRD must exist first.** Without `monitoring.coreos.com/v1` in the cluster, `helm install` and `helm upgrade` fail with `no matches for kind "ServiceMonitor"`.
+* **The Prometheus ServiceAccount needs access to `/metrics`.** `addServiceAccountBinding`, `serviceAccountName` and `serviceAccountNamespace` bind it to the chart's metrics-reader ClusterRole. Name the ServiceAccount the Prometheus pods run as, not the Prometheus Operator's own; `kubectl get prometheus -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,SA:.spec.serviceAccountName` shows it. Without that access, the target is discovered but every scrape is refused with a 403. kube-prometheus-stack's default ClusterRole already grants `get` on `/metrics`, so there the binding is a safeguard; a Prometheus with its own RBAC usually needs it.
+* **Your Prometheus must select the monitor.** kube-prometheus-stack by default selects only monitors labelled `release: <its release name>`, which is what `serviceMonitor.labels` is for. If the target never appears, compare the labels with `serviceMonitorSelector` and `serviceMonitorNamespaceSelector` on your `Prometheus` resource.
+* **Keep the port name `metrics`** if you override `metricsService.ports`: the monitor finds the port by that name.
+
+Prometheus sends its ServiceAccount token and skips certificate verification, because each operator pod has its own self-signed certificate. The monitor therefore selects only the chart's metrics Service, in the release namespace. The token is read through `bearerTokenFile`, which a Prometheus with `arbitraryFSAccessThroughSMs.deny: true` does not allow; use a scrape job of your own there.
+
+The chart's NetworkPolicy allows all ingress to the operator pods, so it does not block the scrape. If the namespace Prometheus runs in restricts egress, allow it to reach the operator pods on port 8443.
+
 ### Auto discovery
 
 The operator chart does not advertise the metrics Service through

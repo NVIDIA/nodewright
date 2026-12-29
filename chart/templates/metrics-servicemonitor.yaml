@@ -1,0 +1,32 @@
+{{- if (.Values.metrics.serviceMonitor).enabled }}
+{{- /* Prometheus sends its bearer token to every Service this selects, without
+       verifying the certificate. Keep the selector on the metrics Service, and
+       leave namespaceSelector unset so only the release namespace is searched. */}}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "chart.fullname" . }}-controller-manager-metrics-monitor
+  namespace: "{{ .Release.Namespace }}"
+  labels:
+    app.kubernetes.io/component: metrics
+    app.kubernetes.io/created-by: {{ include "chart.name" . }}
+    app.kubernetes.io/part-of: {{ include "chart.name" . }}
+    control-plane: controller-manager
+  {{- include "chart.labels" . | nindent 4 }}
+  {{- with .Values.metrics.serviceMonitor.labels }}
+  {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  endpoints:
+  - path: /metrics
+    port: metrics
+    scheme: https
+    bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tlsConfig:
+      insecureSkipVerify: true
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: metrics
+      app.kubernetes.io/part-of: {{ include "chart.name" . }}
+      control-plane: controller-manager
+{{- end }}
