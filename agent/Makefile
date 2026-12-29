@@ -119,7 +119,7 @@ license-check: go-licenses ## Run go-licenses check against code.
 	$(GO_LICENSES) check --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,Zlib --ignore=$(GO_LICENSES_IGNORE) ./...
 
 .PHONY: lint
-lint: golangci-lint license-header-check ## Run golangci-lint.
+lint: golangci-lint license-header-check license-check ## Run golangci-lint and the license checks.
 	$(GOLANGCI_LINT) run ./...
 
 .PHONY: lint-fix

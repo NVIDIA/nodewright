@@ -168,8 +168,8 @@ jobs:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.sum
       # make lint installs the golangci-lint pinned in agent/deps.mk and runs the
-      # license-header check, so CI and a local `make test lint` use the same
-      # linter version and report the same findings.
+      # license-header and dependency license checks, so CI and a local
+      # `make test lint` use the same linter version and report the same findings.
       - name: Lint
         working-directory: agent
         run: make lint

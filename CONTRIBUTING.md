@@ -126,7 +126,7 @@ Run these from the component directory you touched:
 # Operator / CLI (from operator/)
 make vet lint unit-tests # exactly what CI's unit lane runs
 make unit-tests          # ginkgo unit tests + envtest — the fast inner loop
-make lint                # golangci-lint + license check
+make lint                # golangci-lint + license headers + dependency licenses
 make fmt                 # gofmt + license headers; CI fails if this leaves a diff
 # the full suite: unit + e2e + cli-e2e + helm + operator-agent.
 # AGENT_IMAGE has no default; use the agent image the chart pins so it cannot go stale.
@@ -135,7 +135,7 @@ AGENT_IMAGE="$(make -s print-chart-agent-image)" make test
 # Agent (from agent/)
 make test lint           # exactly what CI's agent lanes run
 make test                # ginkgo unit tests with coverage
-make lint                # golangci-lint + license check
+make lint                # golangci-lint + license headers + dependency licenses
 make fmt                 # gofmt + license headers
 
 # Repo-wide (from the root)

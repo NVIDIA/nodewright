@@ -15,6 +15,7 @@ ADRs live in this directory, numbered: `NNN-short-slug.md`, titled `# ADR-NNN: T
 | [ADR-005](005-agent-owned-package-lifecycle.md)         | The agent owns the package lifecycle on a machine | Proposed |
 | [ADR-006](006-package-contract-v1.md)                   | The package contract for v1 | Proposed |
 | [ADR-007](007-needs-interrupt-before-cordon.md)         | Ask whether a node needs the interrupt before cordoning it | Proposed |
+| [ADR-009](009-one-go-module.md)                         | One Go module for the operator and the agent | Proposed |
 
 An ADR pull request adds its row, and a pull request that changes an ADR's status updates it.
 
