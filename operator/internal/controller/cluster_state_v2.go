@@ -1005,7 +1005,7 @@ func resetSkyhookBatchState(skyhook SkyhookNodes) {
 func (s *skyhookNodes) UpdateCondition(logger logr.Logger) bool {
 	skyhookStatus := s.Status()
 	readyStatus := metav1.ConditionFalse
-	if s.IsComplete() {
+	if s.IsComplete() && !s.IsPaused() {
 		readyStatus = metav1.ConditionTrue
 	}
 
