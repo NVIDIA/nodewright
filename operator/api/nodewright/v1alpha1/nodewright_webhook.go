@@ -89,6 +89,10 @@ func (r *NodeWrightWebhook) ValidateCreate(ctx context.Context, skyhook *NodeWri
 
 	var warnings admission.Warnings
 
+	if err := validateName(skyhook.Name); err != nil {
+		return warnings, fmt.Errorf("validating NodeWright %q: %w", skyhook.Name, err)
+	}
+
 	if err := skyhook.Validate(); err != nil {
 		return warnings, fmt.Errorf("validating NodeWright %q: %w", skyhook.Name, err)
 	}
@@ -210,6 +214,19 @@ func (r *NodeWrightWebhook) ValidateDelete(ctx context.Context, skyhook *NodeWri
 	// I do yet know if we need to do any valuations on delete,
 	// if so guessing they would be different than update and create anyways
 	return nil, nil
+}
+
+// validateName rejects NodeWright names long enough that a per-NodeWright Node
+// label or annotation key would exceed Kubernetes' 63-character name segment
+// limit. It is called only from ValidateCreate: metadata.name is immutable, and
+// checking in Validate() would block reconciliation of existing over-long
+// NodeWrights after an upgrade.
+func validateName(name string) error {
+	maxName := MaxNodeWrightNameLength()
+	if len(name) > maxName {
+		return fmt.Errorf("name is %d characters; NodeWright names are limited to %d because they are embedded in Node annotation keys", len(name), maxName)
+	}
+	return nil
 }
 
 func validateResourceOverrides(name string, res *ResourceRequirements) error {

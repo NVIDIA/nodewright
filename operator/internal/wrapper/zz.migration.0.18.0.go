@@ -69,6 +69,9 @@ const legacySkyhookMetadataPrefix = "skyhook.nvidia.com"
 // the operator's to migrate. Copying them would duplicate user data into the
 // operator's namespace unasked, and pruning them later would silently delete a
 // label the user still depends on, a day after an unrelated upgrade.
+// statusPrefix is the historic suffix of the per-skyhook status label/annotation.
+const statusPrefix = "status_"
+
 // nameScopedAnnotationPrefixes are the per-skyhook annotation kinds: the full suffix
 // is "<kind><skyhookName>", so exactly one NodeWright owns each of these keys.
 var nameScopedAnnotationPrefixes = []string{
