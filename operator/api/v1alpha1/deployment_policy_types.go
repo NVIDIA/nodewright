@@ -192,6 +192,19 @@ func (s *DeploymentStrategy) Default() {
 	}
 }
 
+// applyStrategyDefaults fills in the unset fields of the default strategy and of each
+// compartment's strategy.
+func (s *DeploymentPolicySpec) applyStrategyDefaults() {
+	if s.Default.Strategy != nil {
+		s.Default.Strategy.Default()
+	}
+	for i := range s.Compartments {
+		if s.Compartments[i].Strategy != nil {
+			s.Compartments[i].Strategy.Default()
+		}
+	}
+}
+
 // defaultCommonStrategyFields applies default values to common strategy fields
 func defaultCommonStrategyFields(initialBatch, batchThreshold, safetyLimit **int) {
 	if *initialBatch == nil {
