@@ -216,8 +216,8 @@ webhook:
   ## docs/contributing/release-process.md.
   ## Keep the registry host explicit: short-name-enforcing runtimes reject unqualified references.
   removalImage: docker.io/alpine/kubectl
-  removalTag: 1.36.2
-  removalDigest: "sha256:01d138ce994b684abc62d9cfdff44de42a4c8996dcc12626dd0193afc3fb5a95"
+  removalTag: 1.38.0
+  removalDigest: "sha256:3aadfa9152cc8d7aa76b75aa6104f4ee182b07013209d04a1b292aac83b65a5b"
 
 ## cleanup: Configuration for pre-delete cleanup jobs
 cleanup:
