@@ -834,7 +834,7 @@ const maxMalformedNodesListed = 5
 //
 // The message reports the total affected count and inlines up to
 // maxMalformedNodesListed node names; any remainder is summarised as
-// "and N more". Each listed name is itself shortened by truncateNodeName.
+// "and N more". Listed names are shown in full so nodes that share a prefix stay distinguishable.
 func (s *skyhookNodes) UpdateNodeStateMalformedCondition() {
 	var badNodes []string
 	for _, node := range s.nodes {
@@ -854,11 +854,7 @@ func (s *skyhookNodes) UpdateNodeStateMalformedCondition() {
 	if len(listed) > maxMalformedNodesListed {
 		listed = listed[:maxMalformedNodesListed]
 	}
-	truncated := make([]string, len(listed))
-	for i, n := range listed {
-		truncated[i] = truncateNodeName(n)
-	}
-	nodeList := strings.Join(truncated, ", ")
+	nodeList := strings.Join(listed, ", ")
 	if remainder := len(badNodes) - len(listed); remainder > 0 {
 		nodeList = fmt.Sprintf("%s and %d more", nodeList, remainder)
 	}
@@ -872,17 +868,6 @@ func (s *skyhookNodes) UpdateNodeStateMalformedCondition() {
 		Message: fmt.Sprintf("nodeState annotation cannot be parsed on %d node(s): %s",
 			len(badNodes), nodeList),
 	})
-}
-
-// truncateNodeName shortens node names longer than 10 characters to the
-// first 10 characters plus "..." so condition messages stay compact on
-// clusters with long DNS-style node names (e.g. ip-10-0-1-234.us-west-2...).
-func truncateNodeName(name string) string {
-	const maxLen = 10
-	if len(name) <= maxLen {
-		return name
-	}
-	return name[:maxLen] + "..."
 }
 
 func (s *skyhookNodes) Status() v1alpha1.Status {

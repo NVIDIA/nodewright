@@ -5864,11 +5864,12 @@ func TestUpdateNodeStateMalformedCondition(t *testing.T) {
 			"nodeState annotation cannot be parsed on 8 node(s): node-1, node-2, node-3, node-4, node-5 and 3 more"))
 	})
 
-	t.Run("listed names are individually shortened by truncateNodeName", func(t *testing.T) {
+	t.Run("listed names are shown in full even when they share a prefix", func(t *testing.T) {
 		g := NewWithT(t)
 
-		long := "ip-10-0-1-234.us-west-2.compute.internal"
-		nodes := []wrapper.SkyhookNode{makeBadNode(t, long)}
+		first := "ip-10-0-1-234.us-west-2.compute.internal"
+		second := "ip-10-0-1-87.us-west-2.compute.internal"
+		nodes := []wrapper.SkyhookNode{makeBadNode(t, first), makeBadNode(t, second)}
 		sn := &skyhookNodes{
 			skyhook: wrapper.NewSkyhookWrapper(&v1alpha1.NodeWright{}),
 			nodes:   nodes,
@@ -5877,9 +5878,9 @@ func TestUpdateNodeStateMalformedCondition(t *testing.T) {
 		sn.UpdateNodeStateMalformedCondition()
 		c := findCondition(sn)
 		g.Expect(c).NotTo(BeNil())
-		// Per-name truncation still applies inside the cap.
-		g.Expect(c.Message).To(ContainSubstring(truncateNodeName(long)))
-		g.Expect(c.Message).NotTo(ContainSubstring(long))
+		// Both names appear in full, so the affected nodes can be told apart.
+		g.Expect(c.Message).To(ContainSubstring(first))
+		g.Expect(c.Message).To(ContainSubstring(second))
 	})
 }
 
