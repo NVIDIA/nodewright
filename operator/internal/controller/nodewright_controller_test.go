@@ -6338,9 +6338,6 @@ var _ = Describe("TrackReboots status persistence", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: nodeLabel},
 			Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{BootID: newBootID}},
 		}
-		Expect(k8sClient.Create(ctx, node)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, node) })
-		Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
 
 		skyhook := &v1alpha1.NodeWright{
 			ObjectMeta: metav1.ObjectMeta{Name: skyhookName},
@@ -6354,17 +6351,17 @@ var _ = Describe("TrackReboots status persistence", func() {
 				NodeBootIds: map[string]string{nodeName: oldBootID},
 			},
 		}
-		Expect(k8sClient.Create(ctx, skyhook)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, skyhook) })
+		c := newFakeClientBuilder().WithObjects(skyhook, node).
+			WithStatusSubresource(&v1alpha1.NodeWright{}, &corev1.Node{}).Build()
 
 		snapshotSkyhook := &v1alpha1.NodeWright{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: skyhookName}, snapshotSkyhook)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, snapshotSkyhook)).To(Succeed())
 		snapshotNode := node.DeepCopy()
 
 		liveSkyhook := &v1alpha1.NodeWright{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: skyhookName}, liveSkyhook)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, liveSkyhook)).To(Succeed())
 		liveSkyhook.Status.Status = v1alpha1.StatusInProgress
-		Expect(k8sClient.Status().Update(ctx, liveSkyhook)).To(Succeed())
+		Expect(c.Status().Update(ctx, liveSkyhook)).To(Succeed())
 
 		clusterState, err := BuildState(
 			&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*snapshotSkyhook}},
@@ -6374,16 +6371,16 @@ var _ = Describe("TrackReboots status persistence", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		r := &SkyhookReconciler{
-			Client:   k8sClient,
-			dal:      dal.New(k8sClient),
-			recorder: operator.recorder,
+			Client:   c,
+			dal:      dal.New(c),
+			recorder: events.NewFakeRecorder(10),
 			opts:     SkyhookOperatorOptions{ReapplyOnReboot: false},
 		}
 		_, _, _, err = r.TrackReboots(ctx, clusterState)
 		Expect(err).ToNot(HaveOccurred())
 
 		persisted := &v1alpha1.NodeWright{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: skyhookName}, persisted)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, persisted)).To(Succeed())
 		Expect(persisted.Status.Status).To(Equal(v1alpha1.StatusInProgress))
 		Expect(persisted.Status.NodeBootIds[nodeName]).To(Equal(newBootID))
 	})
@@ -6398,8 +6395,6 @@ var _ = Describe("HandleMigrations status persistence", func() {
 		nodeLabel := map[string]string{"migration-status-patch-test": "yes"}
 
 		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: nodeLabel}}
-		Expect(k8sClient.Create(ctx, node)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, node) })
 
 		skyhook := &v1alpha1.NodeWright{
 			ObjectMeta: metav1.ObjectMeta{Name: skyhookName},
@@ -6410,18 +6405,18 @@ var _ = Describe("HandleMigrations status persistence", func() {
 				},
 			},
 		}
-		Expect(k8sClient.Create(ctx, skyhook)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, skyhook) })
+		c := newFakeClientBuilder().WithObjects(skyhook, node).
+			WithStatusSubresource(&v1alpha1.NodeWright{}, &corev1.Node{}).Build()
 
 		snapshotSkyhook := &v1alpha1.NodeWright{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: skyhookName}, snapshotSkyhook)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, snapshotSkyhook)).To(Succeed())
 		snapshotNode := &corev1.Node{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, snapshotNode)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, snapshotNode)).To(Succeed())
 
 		liveSkyhook := &v1alpha1.NodeWright{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: skyhookName}, liveSkyhook)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, liveSkyhook)).To(Succeed())
 		liveSkyhook.Status.Status = v1alpha1.StatusInProgress
-		Expect(k8sClient.Status().Update(ctx, liveSkyhook)).To(Succeed())
+		Expect(c.Status().Update(ctx, liveSkyhook)).To(Succeed())
 
 		clusterState, err := BuildState(
 			&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*snapshotSkyhook}},
@@ -6433,9 +6428,9 @@ var _ = Describe("HandleMigrations status persistence", func() {
 		clusterState.skyhooks[0].GetSkyhook().Updated = true
 
 		r := &SkyhookReconciler{
-			Client:   k8sClient,
-			dal:      dal.New(k8sClient),
-			recorder: operator.recorder,
+			Client:   c,
+			dal:      dal.New(c),
+			recorder: events.NewFakeRecorder(10),
 			opts:     SkyhookOperatorOptions{Namespace: "default", LegacyCleanupDelay: 24 * time.Hour},
 		}
 		updated, err := r.HandleMigrations(ctx, clusterState)
@@ -6443,7 +6438,7 @@ var _ = Describe("HandleMigrations status persistence", func() {
 		Expect(updated).To(BeTrue())
 
 		persisted := &v1alpha1.NodeWright{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: skyhookName}, persisted)).To(Succeed())
+		Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, persisted)).To(Succeed())
 		Expect(persisted.Status.Status).To(Equal(v1alpha1.StatusInProgress), "the status write must not carry the stale snapshot over a concurrent write")
 		Expect(persisted.Annotations).To(HaveKeyWithValue(v1alpha1.METADATA_PREFIX+"/version", version.VERSION))
 	})
