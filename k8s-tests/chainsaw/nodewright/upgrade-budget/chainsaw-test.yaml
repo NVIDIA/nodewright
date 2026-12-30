@@ -1,0 +1,121 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: upgrade-budget
+  labels:
+    pool: interrupt
+spec:
+  concurrent: false
+  timeouts:
+    assert: 180s
+  catch:
+  - script:
+      content: |
+        kubectl get nodewright upgrade-budget --ignore-not-found -o yaml --request-timeout=10s
+        kubectl get nodes kind-worker kind-worker2 -o yaml --request-timeout=10s
+  steps:
+  - name: install-on-both-workers
+    try:
+    - script:
+        content: |
+          ../nodewright-cli reset upgrade-budget --confirm
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-budget
+          spec:
+            nodeSelectors:
+              matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [kind-worker, kind-worker2]
+            interruptionBudget:
+              count: 1
+            packages:
+              alpha:
+                version: "2.0.0"
+                image: ghcr.io/nvidia/skyhook/agentless
+                interrupt:
+                  type: service
+                  services: [cron]
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-budget
+          status:
+            status: complete
+            completeNodes: 2/2
+            packageList: alpha:2.0.0
+  - name: upgrade-one-worker-at-a-time
+    try:
+    - script:
+        timeout: 180s
+        content: |
+          set -eu
+          kubectl patch nodewright upgrade-budget --request-timeout=10s --type=merge -p '{"spec":{"packages":{"alpha":{"version":"2.0.1"}}}}'
+
+          selector='kubernetes.io/hostname in (kind-worker,kind-worker2)'
+          previous=
+          state='{"cordoned":[]}'
+          while true; do
+            # Read both workers together so a handoff cannot look like two interruptions.
+            nodes=$(kubectl get nodes -l "$selector" -o json --request-timeout=10s)
+            workers=$(printf '%s\n' "$nodes" | jq -ce '
+              [.items[] | {name: .metadata.name,
+                           status: .metadata.labels["nodewright.nvidia.com/status_upgrade-budget"],
+                           cordoned: (.spec.unschedulable // false)}] | sort_by(.name)')
+            if [ "$workers" != "$previous" ]; then
+              echo "$workers"
+              previous=$workers
+              state=$(printf '%s\n' "$workers" | jq -cer --argjson prior "$state" '
+                map(select(.cordoned or .status == "in_progress")) as $busy
+                | ($prior.cordoned + map(select(.cordoned).name) | unique) as $cordoned
+                | ($prior.waiting // (if any(.status == "in_progress") then
+                    map(select(.status == "waiting").name)[0] else null end)) as $waiting
+                | if map(.name) != ["kind-worker", "kind-worker2"] then error("Expected both workers")
+                  elif ($busy | length) > 1 then error("Both workers are busy")
+                  elif $waiting and any($busy[]; .name != $waiting)
+                    and any(.name == $waiting and .status != "waiting")
+                    then error("The second worker stopped waiting too soon")
+                  # Both workers may still show the old version as complete just after the patch.
+                  elif ($cordoned | length) == 2 and $busy == [] and all(.status == "complete")
+                    then if $waiting then "done" else error("Neither worker waited") end
+                  else {cordoned: $cordoned, waiting: $waiting} end')
+              [ "$state" = done ] && break
+            fi
+            sleep 1
+          done
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-budget
+          status:
+            observedGeneration: 2
+            status: complete
+            completeNodes: 2/2
+            packageList: alpha:2.0.1

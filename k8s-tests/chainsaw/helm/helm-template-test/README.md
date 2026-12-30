@@ -38,6 +38,7 @@ These tests validate that the Helm chart templates render correctly under variou
 10. **metrics-binding-enabled** -- `metrics.addServiceAccountBinding: true` renders the binding
 11. **service-monitor-disabled-by-default** -- the ServiceMonitor is absent by default
 12. **service-monitor-enabled** -- `metrics.serviceMonitor.enabled: true` renders a ServiceMonitor with the extra labels, whose selector and port match the metrics Service and not the webhook Service, and whose relabeling drops a Service with the same labels but another name
+13. **service-monitor-scrape-options** -- `metrics.serviceMonitor.interval` and `metricRelabelings` render on the endpoint, next to the relabeling that drops other Services
 
 ### Cleanup Job Scheduling Parity
 
