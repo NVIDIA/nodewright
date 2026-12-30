@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: dependency-cycle
+  labels:
+    pool: lifecycle
+spec:
+  timeouts:
+    assert: 240s
+    cleanup: 120s
+  catch:
+  - script:
+      content: |
+        kubectl get nodewright dependency-cycle after-cycle -o yaml
+        kubectl get jobs -n nodewright -o wide
+  steps:
+  - name: block-cycle-and-later-work
+    try:
+    - create:
+        file: nodewright.yaml
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: dependency-cycle
+          status:
+            (conditions[?type == 'DependencyGraphInvalid']):
+            - status: "True"
+              reason: InvalidDependencies
+              (contains(message, 'pkg-a|1.2.3 -> pkg-b|2.1.4 -> pkg-a|1.2.3')): true
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: after-cycle
+          spec:
+            priority: 2
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/test-node: skyhooke2e
+            interruptionBudget:
+              count: 1
+            packages:
+              later:
+                version: "1.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                uninstall:
+                  enabled: true
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: after-cycle
+          status:
+            status: waiting
+    - script:
+        content: |
+          set -e
+          # New nodes start in waiting. Give the operator time to schedule a Job if the cycle stops blocking it.
+          for i in 1 2 3 4; do
+            sleep 2
+            jobs=$(kubectl get jobs -n nodewright -l 'nodewright.nvidia.com/name in (dependency-cycle,after-cycle)' -o name)
+            if [ -n "$jobs" ]; then
+              echo "Unexpected Jobs while the cycle is unresolved: $jobs"
+              exit 1
+            fi
+          done
+          test "$(kubectl get nodewright after-cycle -o jsonpath='{.status.status}')" = waiting
+
+  - name: break-cycle-and-complete
+    try:
+    - script:
+        content: |
+          kubectl patch nodewright dependency-cycle --type=merge -p '{"spec":{"packages":{"pkg-b":{"dependsOn":null}}}}'
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: dependency-cycle
+          status:
+            status: complete
+            (length(conditions[?type == 'DependencyGraphInvalid']) == `0`): true
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: after-cycle
+          status:
+            status: complete
+
+  - name: repair-during-deletion
+    description: Restore the cycle after installation so the finalizer has packages to uninstall.
+    try:
+    - script:
+        content: |
+          kubectl patch nodewright dependency-cycle --type=merge -p '{"spec":{"packages":{"pkg-b":{"dependsOn":{"pkg-a":"1.2.3"}}}}}'
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: dependency-cycle
+          status:
+            (conditions[?type == 'DependencyGraphInvalid']):
+            - status: "True"
+    - script:
+        content: kubectl delete nodewright dependency-cycle --wait=false
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: dependency-cycle
+            (deletionTimestamp != null): true
+            (contains(finalizers, 'nodewright.nvidia.com/nodewright')): true
+          (contains(status.conditions[?type == 'DependencyGraphInvalid'].observedGeneration, metadata.generation)): true
+          status:
+            (conditions[?type == 'DependencyGraphInvalid']):
+            - status: "True"
+            nodeState:
+              (values(@)):
+              - pkg-a|1.2.3:
+                  stage: config
+                  state: complete
+    - script:
+        content: |
+          kubectl patch nodewright dependency-cycle --type=merge -p '{"spec":{"packages":{"pkg-b":{"dependsOn":null}}}}'
+    - assert:
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            namespace: nodewright
+            labels:
+              nodewright.nvidia.com/name: dependency-cycle
+              nodewright.nvidia.com/package: pkg-a-1.2.3
+              nodewright.nvidia.com/stage: uninstall
+    - script:
+        timeout: 240s
+        content: kubectl wait --for=delete nodewright/dependency-cycle --timeout=210s
+    finally:
+    - script:
+        content: |
+          # A failed assertion must not strand the finalizer during test cleanup.
+          if kubectl get nodewright dependency-cycle >/dev/null 2>&1; then
+            kubectl patch nodewright dependency-cycle --type=merge -p '{"spec":{"packages":{"pkg-b":{"dependsOn":null}}}}'
+          fi

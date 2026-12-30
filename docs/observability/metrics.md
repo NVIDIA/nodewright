@@ -66,6 +66,7 @@ The deprecated collectors are then unregistered at startup and `skyhook_*` disap
  * `nodewright_pass_write_errors_total` : Counter of reboot-tracking writes a reconcile pass could not persist. The pass leaves the affected node out, continues for the other nodes, and retries soon. A rising rate means the apiserver is refusing or timing out these writes. Tags:
     * `nodewright_name` : The name of the NodeWright Custom Resource
     * `write` : Which write failed. One of reboot_node_reset, reboot_job_cleanup, reboot_boot_id. The first is the node state reset after a reboot. The second removes the previous boot's Jobs after the reset. The third records the new boot id in the NodeWright status.
+ * `nodewright_reconcile_auto_taints_total` : Counter of new nodes the reconcile pass applied the runtime-required taint to under `autoTaintNewNodes`, because they joined without it. Each one could take workloads until then. With [taint at registration](../user-guide/runtime-required.md#tainting-at-registration) enabled, a node that matched as it registered already has the taint and is never counted, so a rising rate means nodes are joining ungated: they match only on labels added after registration, or the policy is missing or failing. It also rises, by design, for a node that joins selected only by NodeWrights the policy leaves to the operator: ones whose selector has a `DoesNotExist` expression or a `NotIn` expression on a label the node registers without, and ones the operator has not picked up yet (see [what the policy does not cover](../user-guide/runtime-required.md#tainting-at-registration)). It also counts nodes that joined before the policy was enabled, or that a new NodeWright selects for the first time. No tags.
 
 ## Rollout Metrics (Deployment Policy)
 
@@ -202,7 +203,7 @@ The dashboard can be imported directly into Grafana or deployed using the genera
 Use the following steps to setup and use the dashboard locally:
 
 1. Move to the `operator` directory.
-2. Run the follwing commands:
+2. Run the following commands:
 
 ```bash
 #!/bin/bash
@@ -248,6 +249,42 @@ Use the file [prometheus_values.yaml](prometheus_values.yaml) as an example of c
 ```bash
 helm install prometheus prometheus-community/prometheus -f ../docs/observability/prometheus_values.yaml
 ```
+
+### Prometheus Operator (ServiceMonitor)
+
+If the [Prometheus Operator](https://prometheus-operator.dev/) runs your Prometheus, the chart can render a `ServiceMonitor` for the metrics Service. It is off by default. This example is for [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) installed as release `kube-prometheus-stack` in the `monitoring` namespace:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+  addServiceAccountBinding: true
+  serviceAccountName: kube-prometheus-stack-prometheus
+  serviceAccountNamespace: monitoring
+```
+
+* **The ServiceMonitor CRD must exist first.** Without `monitoring.coreos.com/v1` in the cluster, `helm install` and `helm upgrade` fail with `no matches for kind "ServiceMonitor"`.
+* **The Prometheus ServiceAccount needs access to `/metrics`.** `addServiceAccountBinding`, `serviceAccountName` and `serviceAccountNamespace` bind it to the chart's metrics-reader ClusterRole. Name the ServiceAccount the Prometheus pods run as, not the Prometheus Operator's own; `kubectl get prometheus -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,SA:.spec.serviceAccountName` shows it. Without that access, the target is discovered but every scrape is refused with a 403. kube-prometheus-stack's default ClusterRole already grants `get` on `/metrics`, so there the binding is a safeguard; a Prometheus with its own RBAC usually needs it.
+* **Your Prometheus must select the monitor.** kube-prometheus-stack by default selects only monitors labelled `release: <its release name>`, which is what `serviceMonitor.labels` is for. If the target never appears, compare the labels with `serviceMonitorSelector` and `serviceMonitorNamespaceSelector` on your `Prometheus` resource.
+* **Optional: scrape interval and metric filtering.** `serviceMonitor.interval` sets how often Prometheus scrapes; unset, it uses its own default. `serviceMonitor.metricRelabelings` takes relabeling rules that run on the scraped metrics before they are stored. This example scrapes every 30 seconds and drops the Go runtime metrics:
+
+  ```yaml
+  metrics:
+    serviceMonitor:
+      interval: 30s
+      metricRelabelings:
+      - action: drop
+        sourceLabels: [__name__]
+        regex: go_.*
+  ```
+
+* **Keep the port name `metrics`** if you override `metricsService.ports`: the monitor finds the port by that name.
+
+Prometheus sends its ServiceAccount token and skips certificate verification, because each operator pod has its own self-signed certificate. The monitor therefore selects only the chart's metrics Service, in the release namespace. The token is read through `bearerTokenFile`, which a Prometheus with `arbitraryFSAccessThroughSMs.deny: true` does not allow; use a scrape job of your own there.
+
+The chart's NetworkPolicy allows all ingress to the operator pods, so it does not block the scrape. If the namespace Prometheus runs in restricts egress, allow it to reach the operator pods on port 8443.
 
 ### Auto discovery
 

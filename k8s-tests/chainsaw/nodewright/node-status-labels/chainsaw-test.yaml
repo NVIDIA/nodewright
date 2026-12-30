@@ -38,15 +38,17 @@ spec:
       format: yaml
   steps:
   - name: status-and-bootstrapped
-    description: Complete a NodeWright on a node and assert the node's status and bootstrapped labels, that pausing takes the status out of complete without clearing bootstrapped, and that deleting the last NodeWright removes only the status label
+    description: Check how NodeWrights share the node's status and preserve its first bootstrap time
     try:
     - script:
         content: |
-          ## remove annotation from last run
-          ../nodewright-cli reset node-status-labels --confirm 2>/dev/null || true
-          ## bootstrapped is one-way, so drop the marker an earlier run or test left
-          kubectl label node kind-worker2 nodewright.nvidia.com/bootstrapped- 2>/dev/null || true
-          kubectl annotate node kind-worker2 nodewright.nvidia.com/bootstrappedAt- 2>/dev/null || true
+          set -e
+          for name in node-status-labels node-status-labels-peer node-status-labels-failure; do
+            ../nodewright-cli node reset kind-worker2 --nodewright "$name" --confirm
+          done
+          # An earlier test may have bootstrapped this node.
+          kubectl label node kind-worker2 nodewright.nvidia.com/bootstrapped-
+          kubectl annotate node kind-worker2 nodewright.nvidia.com/bootstrappedAt-
           kubectl label node kind-worker2 nodewright.nvidia.com/node-status-labels-test=true --overwrite
     - create:
         resource:
@@ -84,6 +86,79 @@ spec:
         outputs:
         - name: bootstrappedAt
           value: ($stdout)
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: skyhook-operator
+              app.kubernetes.io/created-by: skyhook-operator
+            name: node-status-labels-peer
+          spec:
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/node-status-labels-test: "true"
+            packages:
+              peer:
+                version: "3.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                  - name: SLEEP_LEN
+                    value: "2"
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_node-status-labels: complete
+              nodewright.nvidia.com/status_node-status-labels-peer: complete
+              nodewright.nvidia.com/status: complete
+              nodewright.nvidia.com/bootstrapped: "true"
+    - script:
+        content: |
+          kubectl label node kind-worker2 nodewright.nvidia.com/bootstrapped-
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status: complete
+              nodewright.nvidia.com/bootstrapped: "true"
+            annotations:
+              nodewright.nvidia.com/bootstrappedAt: ($bootstrappedAt)
+    - script:
+        content: |
+          kubectl annotate nodewright node-status-labels-peer nodewright.nvidia.com/pause=true --overwrite
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_node-status-labels: complete
+              nodewright.nvidia.com/status_node-status-labels-peer: paused
+              nodewright.nvidia.com/status: paused
+              nodewright.nvidia.com/bootstrapped: "true"
+    # Leave the peer paused so counting it would still make the node read paused.
+    - script:
+        content: |
+          kubectl annotate nodewright node-status-labels-peer nodewright.nvidia.com/disable=true --overwrite
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_node-status-labels: complete
+              nodewright.nvidia.com/status: complete
+              nodewright.nvidia.com/bootstrapped: "true"
     - script:
         content: |
           kubectl annotate nodewright node-status-labels nodewright.nvidia.com/pause=true --overwrite
@@ -94,8 +169,50 @@ spec:
           metadata:
             name: kind-worker2
             labels:
+              nodewright.nvidia.com/status_node-status-labels: paused
               nodewright.nvidia.com/status: paused
               nodewright.nvidia.com/bootstrapped: "true"
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: skyhook-operator
+              app.kubernetes.io/created-by: skyhook-operator
+            name: node-status-labels-failure
+          spec:
+            # Run the failing package ahead of the paused NodeWright.
+            priority: 100
+            nodeSelectors:
+              matchLabels:
+                nodewright.nvidia.com/node-status-labels-test: "true"
+            packages:
+              failure:
+                version: "1.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                  - name: EXIT_CODE
+                    value: "2"
+                  - name: SLEEP_LEN
+                    value: "1"
+    - assert:
+        timeout: 240s
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_node-status-labels: paused
+              nodewright.nvidia.com/status_node-status-labels-failure: erroring
+              nodewright.nvidia.com/status: erroring
+              nodewright.nvidia.com/bootstrapped: "true"
+    - delete:
+        ref:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          name: node-status-labels-failure
     - script:
         content: |
           kubectl annotate nodewright node-status-labels nodewright.nvidia.com/pause- --overwrite
@@ -106,6 +223,7 @@ spec:
           metadata:
             name: kind-worker2
             labels:
+              nodewright.nvidia.com/status_node-status-labels: complete
               nodewright.nvidia.com/status: complete
               nodewright.nvidia.com/bootstrapped: "true"
             annotations:
@@ -126,7 +244,44 @@ spec:
               nodewright.nvidia.com/bootstrapped: "true"
             annotations:
               nodewright.nvidia.com/bootstrappedAt: ($bootstrappedAt)
-    finally:
     - script:
         content: |
-          kubectl label node kind-worker2 nodewright.nvidia.com/node-status-labels-test- 2>/dev/null || true
+          kubectl annotate nodewright node-status-labels-peer nodewright.nvidia.com/disable- nodewright.nvidia.com/pause- --overwrite
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status_node-status-labels-peer: complete
+              nodewright.nvidia.com/status: complete
+              nodewright.nvidia.com/bootstrapped: "true"
+    - delete:
+        ref:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          name: node-status-labels-peer
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            (labels."nodewright.nvidia.com/status" == null): true
+            labels:
+              nodewright.nvidia.com/bootstrapped: "true"
+            annotations:
+              nodewright.nvidia.com/bootstrappedAt: ($bootstrappedAt)
+    finally:
+    - script:
+        timeout: 120s
+        content: |
+          set -e
+          kubectl delete nodewright node-status-labels node-status-labels-peer node-status-labels-failure --ignore-not-found --timeout=60s
+          # Deleting a NodeWright leaves its package state on the node.
+          for name in node-status-labels node-status-labels-peer node-status-labels-failure; do
+            ../nodewright-cli node reset kind-worker2 --nodewright "$name" --confirm
+          done
+          kubectl label node kind-worker2 nodewright.nvidia.com/node-status-labels-test- nodewright.nvidia.com/bootstrapped-
+          kubectl annotate node kind-worker2 nodewright.nvidia.com/bootstrappedAt-
