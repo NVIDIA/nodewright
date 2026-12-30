@@ -44,3 +44,12 @@ This directory contains user and operator documentation for NodeWright. Here you
 
 - [Package Policy](security/package-policy.md): Opt-in chart setting that restricts which packages, registries and versions may run, and who may add, change or remove them.
 - [Kyverno Policy Examples](security/kyverno/README.md): Example Kyverno policies for restricting images or packages.
+
+## Contributing
+
+- [Contributing Guidelines](https://github.com/NVIDIA/nodewright/blob/main/CONTRIBUTING.md): Find an issue, claim it and submit a pull request.
+- [Local Development](contributing/development.md): Set up a local Kubernetes cluster for development and testing.
+- [CI Test Pools](contributing/ci-test-pools.md): See how NodeWright splits its end-to-end tests into parallel CI jobs.
+- [Agent Rules](contributing/agent-rules.md): Learn how the coding agent guide is organized and how to add or change a rule.
+- [Release Process](contributing/release-process.md): Follow the steps to release a NodeWright component from a release branch.
+- [Releases](contributing/releases.md): Find where each final release of NodeWright and Skyhook was published.

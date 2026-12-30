@@ -67,6 +67,8 @@ import (
 )
 
 const (
+	readyNodeReadTimeout = 10 * time.Second
+
 	EventsReasonSkyhookApply       = "Apply"
 	EventsReasonSkyhookInterrupt   = "Interrupt"
 	EventsReasonSkyhookDrain       = "Drain"
@@ -650,6 +652,61 @@ func reconcileResult(result *ctrl.Result, retryPending bool, maxInterval time.Du
 	return ctrl.Result{RequeueAfter: maxInterval}
 }
 
+// A config-only edit leaves the package version and completed node state intact.
+func (r *SkyhookReconciler) configUpdatePending(ctx context.Context, skyhook SkyhookNodes) (bool, error) {
+	nw := skyhook.GetSkyhook()
+	hasConfig := false
+	for _, pkg := range nw.Spec.Packages {
+		if len(pkg.ConfigMap) == 0 {
+			continue
+		}
+		// A finished uninstall leaves the ConfigMap behind with no nodes to reset.
+		if pkg.IsUninstalling() && !slices.ContainsFunc(skyhook.GetNodes(), func(node wrapper.SkyhookNode) bool {
+			_, found := node.PackageStatus(pkg.GetUniqueName())
+			return found
+		}) {
+			continue
+		}
+		hasConfig = true
+		key := client.ObjectKey{Namespace: r.opts.Namespace, Name: packageConfigMapName(nw.Name, pkg.Name, pkg.Version)}
+		var cm corev1.ConfigMap
+		if err := r.Get(ctx, key, &cm); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue // A missing ConfigMap is created without resetting nodes.
+			}
+			return false, fmt.Errorf("reading package ConfigMap %s for Ready: %w", key, err)
+		}
+		if !maps.Equal(cm.Data, pkg.ConfigMap) {
+			return true, nil
+		}
+	}
+	ready := meta.FindStatusCondition(nw.Status.Conditions, wrapper.SkyhookConditionReady)
+	if !hasConfig || skyhook.IsPaused() || (ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == nw.Generation) {
+		return false, nil
+	}
+
+	// The ConfigMap cache can observe the update before the node cache sees
+	// the reset. Every completed node is reset before the ConfigMap is written,
+	// so check one selected node when transitioning to Ready.
+	nodes := skyhook.GetNodes()
+	if len(nodes) == 0 {
+		return false, nil
+	}
+	cached := nodes[0].GetNode()
+	live := &metav1.PartialObjectMetadata{}
+	live.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+	readCtx, cancel := context.WithTimeout(ctx, readyNodeReadTimeout)
+	defer cancel()
+	if err := uncachedReader(r.uncached, r.Client).Get(readCtx, client.ObjectKeyFromObject(cached), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("checking node %s for Ready: %w", cached.Name, err)
+	}
+	key := nodeStateAnnotationKey(nw.Name)
+	return live.Annotations[key] != cached.Annotations[key], nil
+}
+
 // refreshSkyhookConditions updates and persists the per-Skyhook conditions
 // that have to stay accurate regardless of pause / disable / delete state:
 //
@@ -670,6 +727,13 @@ func reconcileResult(result *ctrl.Result, retryPending bool, maxInterval time.Du
 // DeletionBlocked condition + Warning event fire on CR deletion.
 func (r *SkyhookReconciler) refreshSkyhookConditions(ctx context.Context, clusterState *clusterState, skyhook SkyhookNodes) error {
 	nodeWright := skyhook.GetSkyhook()
+	if skyhook.IsComplete() {
+		pending, err := r.configUpdatePending(ctx, skyhook)
+		if err != nil {
+			return err
+		}
+		nodeWright.ConfigUpdatePending = pending
+	}
 	dependencyGraph, graphErr := nodeWright.Spec.BuildGraph()
 	if graphErr == nil {
 		graphErr = dependencyGraph.Valid()
