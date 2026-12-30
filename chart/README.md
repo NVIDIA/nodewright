@@ -37,8 +37,8 @@ Settings | Description | Default |
 | webhook.secretName | Name of the Secret the operator stores the webhook certificate in. | webhook-cert |
 | webhook.serviceName | Name of the webhook Service. Empty uses `<fullname>-webhook-service`. The operator puts the same name in the webhook certificate. | "" |
 | webhook.removalImage | `kubectl` image for the chart's maintenance jobs: the two cleanup jobs that run on uninstall and the `selectorMigration` job that runs before an upgrade. Include the registry host, because some container runtimes reject image names without one. | docker.io/alpine/kubectl |
-| webhook.removalTag | Tag of `webhook.removalImage`. | 1.38.0 |
-| webhook.removalDigest | Digest of `webhook.removalImage`. When set, it decides which image is pulled, so change it together with `webhook.removalTag`, or set it to "" to use the tag alone. | "sha256:3aadfa9152cc8d7aa76b75aa6104f4ee182b07013209d04a1b292aac83b65a5b" |
+| webhook.removalTag | Tag of `webhook.removalImage`. | pinned in `values.yaml` |
+| webhook.removalDigest | Digest of `webhook.removalImage`. When set, it decides which image is pulled, so change it together with `webhook.removalTag`, or set it to "" to use the tag alone. | pinned in `values.yaml` |
 | webhookService.ports | Ports of the webhook Service. Keep port 443 and targetPort 9443: the webhook configurations call the Service on 443, and the operator listens on 9443. | name: webhook, port: 443, targetPort: 9443, protocol: TCP |
 | webhookService.type | Type of the webhook Service. | ClusterIP |
 | controllerManager.manager.env.leaderElection | Enable leader election for the operator controller. Default is "true" and is required for production. | "true" |
@@ -78,7 +78,7 @@ Settings | Description | Default |
 | selectorMigration.enabled | Run a job before each upgrade that deletes the operator's Deployment, so that Helm can recreate it, but only when Helm could not upgrade it in place: its selector differs from the chart's, or the running operator is too old to find its webhook configurations by label. On other upgrades the job changes nothing. Consider turning it off when a GitOps tool manages the Deployment directly. | true |
 | selectorMigration.jobTimeoutSeconds | Hard deadline for the selector migration job. | 120 |
 | metricsService.annotations | Annotations to add to the metrics Service. The endpoint requires HTTPS with a bearer token and serves a self-signed certificate, so add discovery annotations only if your scraper is set up for both. | {} |
-| metricsService.ports | Ports of the metrics Service. `targetPort` has to match the port in `controllerManager.manager.env.metricsPort`. | name: metrics, port: 8443, targetPort: 8443, protocol: TCP |
+| metricsService.ports | Ports of the metrics Service. `targetPort` has to match the port in `controllerManager.manager.env.metricsPort`. Keep the port name `metrics`: the ServiceMonitor finds the port by that name. | name: metrics, port: 8443, targetPort: 8443, protocol: TCP |
 | metricsService.type | Type of the metrics Service. | ClusterIP |
 | metrics.serviceMonitor.enabled | Render a `ServiceMonitor` so the Prometheus Operator scrapes the operator's metrics. Requires the `monitoring.coreos.com/v1` ServiceMonitor CRD: without it the install fails. Set it together with `metrics.addServiceAccountBinding: true`, `metrics.serviceAccountName` and `metrics.serviceAccountNamespace`, naming the Prometheus ServiceAccount, otherwise the scrape is refused. See [docs/observability/metrics.md](../docs/observability/metrics.md#prometheus-operator-servicemonitor). | false |
 | metrics.serviceMonitor.labels | Extra labels for the `ServiceMonitor`, for a Prometheus that selects monitors by label. kube-prometheus-stack selects `release: <its release name>` by default. | {} |
