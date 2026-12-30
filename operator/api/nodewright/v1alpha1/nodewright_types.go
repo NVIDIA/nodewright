@@ -502,7 +502,10 @@ type NodeWrightStatus struct {
 	Status Status `json:"status,omitempty"`
 
 	// Represents the observations of a NodeWright's current state.
-	// Known .status.conditions.type are: "Available", "Progressing", and "Degraded" // TODO
+	// Ready is the main condition: it is True once every targeted node has completed.
+	// The other known types are Blocked, TaintNotTolerable, NodesIgnored, ApplyPackage,
+	// DeploymentPolicyNotFound, DependencyGraphInvalid, ImagePullFailed, DrainBlocked,
+	// NodeStateMalformed, UninstallInProgress, UninstallFailed and DeletionBlocked.
 	// +patchMergeKey=type
 	// +patchStrategy=merge
 	// +listType=map
