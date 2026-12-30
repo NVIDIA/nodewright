@@ -126,6 +126,11 @@ type nodeSkyhookSummary struct {
 	Packages              []nodeSkyhookPkgStatus `json:"packages,omitempty"`
 }
 
+// A package can be erroring while the operator is still retrying it on this node.
+func nodeWrightStatus(annotations map[string]string, name string) string {
+	return string(v1alpha1.GetStatus(annotations[statusAnnotationPrefix+name]))
+}
+
 // signalUnknown is what the node-level signals read on a node that does not carry them.
 const signalUnknown = "unknown"
 
@@ -259,8 +264,6 @@ func runNodeStatus(ctx context.Context, kubeClient *client.Client, nodePatterns 
 
 			packages := make([]nodeSkyhookPkgStatus, 0, len(nodeState))
 			completeCount := 0
-			hasError := false
-			hasInProgress := false
 
 			for _, pkgStatus := range nodeState {
 				packages = append(packages, nodeSkyhookPkgStatus{
@@ -272,24 +275,9 @@ func runNodeStatus(ctx context.Context, kubeClient *client.Client, nodePatterns 
 					Image:    pkgStatus.Image,
 				})
 
-				switch pkgStatus.State {
-				case v1alpha1.StateComplete:
+				if pkgStatus.State == v1alpha1.StateComplete {
 					completeCount++
-				case v1alpha1.StateErroring:
-					hasError = true
-				case v1alpha1.StateInProgress:
-					hasInProgress = true
 				}
-			}
-
-			// Determine overall status
-			status := string(v1alpha1.StateUnknown)
-			if hasError {
-				status = string(v1alpha1.StateErroring)
-			} else if completeCount == len(packages) && len(packages) > 0 {
-				status = string(v1alpha1.StateComplete)
-			} else if hasInProgress || completeCount > 0 {
-				status = string(v1alpha1.StateInProgress)
 			}
 
 			// Sort packages by name
@@ -300,7 +288,7 @@ func runNodeStatus(ctx context.Context, kubeClient *client.Client, nodePatterns 
 			summaries = append(summaries, nodeSkyhookSummary{
 				NodeName:              node.Name,
 				SkyhookName:           skyhookName,
-				Status:                status,
+				Status:                nodeWrightStatus(node.Annotations, skyhookName),
 				PackagesComplete:      completeCount,
 				PackagesTotal:         len(packages),
 				Cordoned:              node.Spec.Unschedulable,
@@ -374,6 +362,7 @@ func outputNodeStatusTable(out io.Writer, summaries []nodeSkyhookSummary) error 
 type nodeStatusWideEntry struct {
 	NodeName              string
 	SkyhookName           string
+	Status                string
 	Cordoned              bool
 	RuntimeRequiredCordon bool
 	NodeStatus            string
@@ -396,7 +385,7 @@ func outputNodeStatusWide(out io.Writer, summaries []nodeSkyhookSummary) error {
 				e.Package.State,
 			}
 		},
-		WideHeaders: []string{"RESTARTS", "IMAGE", "CORDONED", "RUNTIME-REQUIRED-CORDON", "NODE-STATUS", "BOOTSTRAPPED", "BOOTSTRAPPED-AT"},
+		WideHeaders: []string{"RESTARTS", "IMAGE", "CORDONED", "RUNTIME-REQUIRED-CORDON", "NODE-STATUS", "BOOTSTRAPPED", "BOOTSTRAPPED-AT", "STATUS"},
 		WideExtract: func(e nodeStatusWideEntry) []string {
 			restarts := fmt.Sprintf("%d", e.Package.Restarts)
 			if e.SkyhookName == noNodeWright {
@@ -410,6 +399,7 @@ func outputNodeStatusWide(out io.Writer, summaries []nodeSkyhookSummary) error {
 				e.NodeStatus,
 				e.Bootstrapped,
 				e.BootstrappedAt,
+				e.Status,
 			}
 		},
 	}
@@ -417,15 +407,16 @@ func outputNodeStatusWide(out io.Writer, summaries []nodeSkyhookSummary) error {
 	// Flatten summaries to per-package entries
 	var entries []nodeStatusWideEntry
 	for _, s := range summaries {
-		skyhookName, packages := s.SkyhookName, s.Packages
+		skyhookName, status, packages := s.SkyhookName, s.Status, s.Packages
 		if s.SkyhookName == "" {
-			skyhookName = noNodeWright
+			skyhookName, status = noNodeWright, noNodeWright
 			packages = []nodeSkyhookPkgStatus{{Name: noNodeWright, Version: noNodeWright, Stage: noNodeWright, State: noNodeWright, Image: noNodeWright}}
 		}
 		for _, pkg := range packages {
 			entries = append(entries, nodeStatusWideEntry{
 				NodeName:              s.NodeName,
 				SkyhookName:           skyhookName,
+				Status:                status,
 				Cordoned:              s.Cordoned,
 				RuntimeRequiredCordon: s.RuntimeRequiredCordon,
 				NodeStatus:            s.NodeStatus,

@@ -83,6 +83,18 @@ var _ = Describe("Node List Command", func() {
 			Expect(outputStr).To(ContainSubstring("PACKAGES"))
 		})
 
+		It("counts each node status separately in the summary", func() {
+			entries := []nodeListEntry{
+				{Status: "in_progress"}, {Status: "waiting"}, {Status: "complete"},
+				{Status: "erroring"}, {Status: "blocked"}, {Status: "waiting"},
+				{Status: "paused"}, {Status: "disabled"}, {Status: "unknown"},
+			}
+			output := &bytes.Buffer{}
+
+			Expect(outputNodeListTableOrWide(output, "my-skyhook", entries, false)).To(Succeed())
+			Expect(output.String()).To(ContainSubstring("Summary: 9 nodes (1 complete, 1 blocked, 2 waiting, 1 disabled, 1 paused, 1 in progress, 1 erroring, 1 unknown)"))
+		})
+
 		It("should uppercase ERROR status", func() {
 			entries := []nodeListEntry{
 				{NodeName: "node1", Status: "erroring", PackagesComplete: 1, PackagesTotal: 3},
@@ -93,7 +105,7 @@ var _ = Describe("Node List Command", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			outputStr := output.String()
-			Expect(outputStr).To(ContainSubstring("ERROR"))
+			Expect(outputStr).To(ContainSubstring("ERRORING"))
 		})
 
 		It("should show RESTARTS in wide output", func() {
@@ -245,6 +257,36 @@ var _ = Describe("Node List Command", func() {
 			Expect(result.Nodes).To(HaveLen(1))
 		})
 
+		DescribeTable("reports the operator's node status while retaining package counts and restarts",
+			func(status, want string) {
+				annotations := map[string]string{
+					nodeStateAnnotationPrefix + "my-skyhook": `{"pkg1|1.0":{"state":"complete"},"pkg2|1.0":{"state":"erroring","restarts":2}}`,
+				}
+				if status != "" {
+					annotations[statusAnnotationPrefix+"my-skyhook"] = status
+				}
+				node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+					Name:        "worker-1",
+					Annotations: annotations,
+					Labels:      map[string]string{statusLabelPrefix + "my-skyhook": "erroring"},
+				}}
+				_, err := mockKube.CoreV1().Nodes().Create(gocontext.Background(), node, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+
+				cliCtx.GlobalFlags.OutputFormat = utils.OutputFormatJSON
+				Expect(runNodeList(gocontext.Background(), kubeClient, &nodeListOptions{skyhookName: "my-skyhook"}, cliCtx)).To(Succeed())
+
+				var result nodeListOutput
+				Expect(json.Unmarshal(output.Bytes(), &result)).To(Succeed())
+				Expect(result.Nodes).To(Equal([]nodeListEntry{
+					{NodeName: "worker-1", Status: want, PackagesComplete: 1, PackagesTotal: 2, Restarts: 2},
+				}))
+			},
+			Entry("while a package is retrying", "in_progress", "in_progress"),
+			Entry("while the node is waiting", "waiting", "waiting"),
+			Entry("when only the status label remains", "", "unknown"),
+		)
+
 		It("should calculate status correctly", func() {
 			completeState := v1alpha1.NodeState{
 				"pkg1|1.0": {Name: "pkg1", Version: "1.0", State: v1alpha1.StateComplete},
@@ -264,20 +306,29 @@ var _ = Describe("Node List Command", func() {
 			nodes := []*corev1.Node{
 				{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:        "node-complete",
-						Annotations: map[string]string{nodeStateAnnotationPrefix + "my-skyhook": string(completeJSON)},
+						Name: "node-complete",
+						Annotations: map[string]string{
+							nodeStateAnnotationPrefix + "my-skyhook": string(completeJSON),
+							statusAnnotationPrefix + "my-skyhook":    "complete",
+						},
 					},
 				},
 				{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:        "node-error",
-						Annotations: map[string]string{nodeStateAnnotationPrefix + "my-skyhook": string(errorJSON)},
+						Name: "node-error",
+						Annotations: map[string]string{
+							nodeStateAnnotationPrefix + "my-skyhook": string(errorJSON),
+							statusAnnotationPrefix + "my-skyhook":    "erroring",
+						},
 					},
 				},
 				{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:        "node-inprogress",
-						Annotations: map[string]string{nodeStateAnnotationPrefix + "my-skyhook": string(inProgressJSON)},
+						Name: "node-inprogress",
+						Annotations: map[string]string{
+							nodeStateAnnotationPrefix + "my-skyhook": string(inProgressJSON),
+							statusAnnotationPrefix + "my-skyhook":    "in_progress",
+						},
 					},
 				},
 			}
