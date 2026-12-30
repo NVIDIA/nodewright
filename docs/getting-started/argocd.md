@@ -279,9 +279,6 @@ kubectl get nodewright demo -o json | jq -e --arg worker "$worker" '
 Both Applications should now show **Synced** and **Healthy**. If you use your
 own GitOps repository, change the message in `config.sh` in Git and repeat
 the watches to check a new generation without changing the image tag.
-After a `configMap`-only edit, Healthy can briefly appear before the config
-stage reruns, so verify that the new configuration took effect on the worker
-before releasing a workload that depends on it.
 
 ## Gate dependent workloads
 
