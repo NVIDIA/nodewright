@@ -23,6 +23,9 @@ spec:
   - path: /metrics
     port: metrics
     scheme: https
+    {{- with .Values.metrics.serviceMonitor.interval }}
+    interval: {{ . | quote }}
+    {{- end }}
     bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
     tlsConfig:
       insecureSkipVerify: true
@@ -30,6 +33,10 @@ spec:
     - action: keep
       sourceLabels: [__meta_kubernetes_service_name]
       regex: {{ include "chart.fullname" . }}-controller-manager-metrics-service
+    {{- with .Values.metrics.serviceMonitor.metricRelabelings }}
+    metricRelabelings:
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/component: metrics
