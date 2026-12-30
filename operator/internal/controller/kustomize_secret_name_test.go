@@ -20,6 +20,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -49,7 +51,9 @@ func kustomizeBin() string {
 // kustomizeBuild returns the objects that `kustomize build dir` renders.
 func kustomizeBuild(dir string) []*unstructured.Unstructured {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, kustomizeBin(), "build", dir)
+	buildCtx, cancelBuild := context.WithTimeout(ctx, time.Minute)
+	defer cancelBuild()
+	cmd := exec.CommandContext(buildCtx, kustomizeBin(), "build", dir)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	ExpectWithOffset(1, cmd.Run()).To(Succeed(), stderr.String())
 
@@ -110,12 +114,15 @@ var _ = Describe("kustomize install", func() {
 
 		var role rbacv1.Role
 		findRendered(objs, "Role", "nodewright-manager-role", &role)
-		var secretNames []string
+		namedRules := 0
 		for _, rule := range role.Rules {
-			if slices.Contains(rule.Resources, "secrets") {
-				secretNames = append(secretNames, rule.ResourceNames...)
+			// A create request carries no name to match, so create has a rule without one.
+			if !slices.Contains(rule.Resources, "secrets") || slices.Equal(rule.Verbs, []string{"create"}) {
+				continue
 			}
+			Expect(rule.ResourceNames).To(Equal([]string{renamed}), "rule for %v", rule.Verbs)
+			namedRules++
 		}
-		Expect(secretNames).To(Equal([]string{renamed}))
+		Expect(namedRules).To(BeNumerically(">", 0), "the Role has no rule for the named Secret")
 	})
 })
