@@ -24,7 +24,7 @@ The lead maintainer holds the casting vote on tied maintainer votes and has no a
 Maintainers are responsible for:
 
 - Reviewing and merging pull requests
-- Triaging issues and discussions
+- Triaging issues
 - Ensuring code quality and test coverage
 - Making release decisions across the independently versioned components (operator, CLI, agent, chart)
 - Keeping `docs/` accurate as behavior changes

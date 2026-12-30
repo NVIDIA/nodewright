@@ -753,7 +753,11 @@ spec:
               conditions:
                 description: |-
                   Represents the observations of a NodeWright's current state.
-                  Known .status.conditions.type are: "Available", "Progressing", and "Degraded" // TODO
+                  Ready is the main condition: it is True once every targeted node has completed and the
+                  NodeWright is not paused.
+                  The other known types are Blocked, TaintNotTolerable, NodesIgnored, ApplyPackage,
+                  DeploymentPolicyNotFound, DependencyGraphInvalid, ImagePullFailed, DrainBlocked,
+                  NodeStateMalformed, UninstallInProgress, UninstallFailed and DeletionBlocked.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

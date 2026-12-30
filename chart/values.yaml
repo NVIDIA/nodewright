@@ -209,12 +209,15 @@ webhook:
 
   ## kubectl image used by the maintenance jobs (webhook + skyhook cleanup
   ## pre-delete hooks and the selector-migration pre-upgrade hook). Pinned to a
-  ## maintained, versioned, multi-arch alpine/kubectl release; keep the tag in
-  ## skew with the supported Kubernetes range and bump per docs/contributing/release-process.md.
+  ## maintained, versioned, multi-arch alpine/kubectl release. The tag tracks a recent
+  ## release rather than the supported Kubernetes range, since the jobs only get and
+  ## delete resources. Renovate bumps the tag and the digest together, so keep the
+  ## three lines below together and in this order; to bump by hand, see
+  ## docs/contributing/release-process.md.
   ## Keep the registry host explicit: short-name-enforcing runtimes reject unqualified references.
   removalImage: docker.io/alpine/kubectl
-  removalTag: 1.36.2
-  removalDigest: "sha256:01d138ce994b684abc62d9cfdff44de42a4c8996dcc12626dd0193afc3fb5a95"
+  removalTag: 1.38.0
+  removalDigest: "sha256:3aadfa9152cc8d7aa76b75aa6104f4ee182b07013209d04a1b292aac83b65a5b"
 
 ## cleanup: Configuration for pre-delete cleanup jobs
 cleanup:
@@ -245,6 +248,23 @@ metrics:
   addServiceAccountBinding: false
   serviceAccountName: prometheus
   serviceAccountNamespace: monitoring
+  ## serviceMonitor: render a ServiceMonitor, so the Prometheus Operator scrapes the
+  ## metrics Service. Needs the ServiceMonitor CRD (monitoring.coreos.com/v1) in the
+  ## cluster. Prometheus also needs access to /metrics, otherwise every scrape is
+  ## refused with a 403: name its ServiceAccount in the three values above.
+  ## See docs/observability/metrics.md.
+  serviceMonitor:
+    enabled: false
+    ## labels: extra labels for the ServiceMonitor, for a Prometheus that selects
+    ## monitors by label. kube-prometheus-stack selects `release: <its release name>`
+    ## by default.
+    labels: {}
+    ## interval: how often to scrape, for example 30s. Empty uses Prometheus's own
+    ## default.
+    interval: ""
+    ## metricRelabelings: relabeling rules applied to the scraped metrics before they
+    ## are stored, for example to drop some of them.
+    metricRelabelings: []
 
 ## limitRange: is the limit range for the operator controller.
 ## This sets for all containers in the namespace.
@@ -293,3 +313,15 @@ packagePolicy:
   ##     - {kind: ServiceAccount, namespace: gpu-operator, name: gpu-operator}
   ##     images: ['nvcr\.io/nvidia/gpu-operator/(driver|toolkit)']
   allow: {}
+
+runtimeRequired:
+  ## taintAtRegistration: apply controllerManager.manager.env.runtimeRequiredTaint
+  ## to a new node as it registers, through a MutatingAdmissionPolicy the
+  ## kube-apiserver evaluates, instead of on the operator's next reconcile, so
+  ## nothing can schedule on it in between. Covers the nodes autoTaintNewNodes
+  ## would taint, for NodeWrights with runtimeRequired and autoTaintNewNodes
+  ## set, judged on the labels the node registers with. Off by default, and
+  ## renders nothing while off. Requires Kubernetes 1.36 or newer when enabled.
+  ## See docs/user-guide/runtime-required.md.
+  taintAtRegistration:
+    enabled: false

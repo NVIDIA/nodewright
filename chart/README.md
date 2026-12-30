@@ -6,14 +6,14 @@ NodeWright was developed for modifying the underlying host OS in Kubernetes clus
 
  - The requested changes (the Packages) are native Kubernetes resources they can be combined and applied with common tools like ArgoCD, Helm, Flux etc. This means that all the tooling to manage applications can package customizations right alongside them to get applied, removed and upgraded as the applications themselves are.
  - Autoscaling: with NodeWright, if you want to enable autoscaling on your cluster but need to modify all Nodes added to a cluster, you need something that is Kubernetes-aware. NodeWright has a feature to make sure your nodes are ready before they enter the cluster.
- - Upgrades are first class: with NodeWright you can make deploy changes to your cluster and can wait for running workloads to finish before applying changes.
+ - Upgrades are first class: with NodeWright you can deploy changes to your cluster and can wait for running workloads to finish before applying changes.
 
 ## Key Features
 
 - **interruptionBudget:** percent of nodes or count
-- **nodeSelectors:** selectors for which nodes to apply too (node labels)
+- **nodeSelectors:** selectors for which nodes to apply to (node labels)
 - **podNonInterruptLabels:**  labels for pods to **never** interrupt
-- **package interrupt:** service (containerd, cron, any thing systemd), or reboot
+- **package interrupt:** service (containerd, cron, anything systemd), or reboot
 - **config interrupt:** service, or reboot when a certain key's value changes in the configmap
 - **configMap:** per package
 - **env vars:** per package
@@ -27,11 +27,24 @@ Settings | Description | Default |
 | controllerManager.tolerations | add tolerations to the controller manager pod | [] |
 | controllerManager.selectors | add node selectors to the controller manager pod | {} |
 | controllerManager.nodeAffinity.matchExpressions | advanced node affinity expressions for the controller manager pod. Cannot be used together with `controllerManager.selectors` — choose one. | [] |
+| controllerManager.replicas | Number of operator pods to run. Use 2 or more in production. With more than 1, `controllerManager.manager.env.leaderElection` has to be "true". | 2 |
+| controllerManager.podDisruptionBudget.minAvailable | `minAvailable` of the operator's PodDisruptionBudget. A number has to be lower than `controllerManager.replicas`, or the chart fails to render; a percentage such as "50%" is not checked. Set it to null to create no PodDisruptionBudget. | 1 |
+| controllerManager.serviceAccount.annotations | Annotations to add to the operator's ServiceAccount. | {} |
+| controllerManager.manager.containerSecurityContext | `securityContext` of the manager container. | allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL] |
 | controllerManager.manager.env.copyDirRoot | Directory for which the operator will work from on the host. Some environments may require this to be set to a specific directory. | /var/lib/skyhook |
 | controllerManager.manager.env.agentLogRoot | Directory the agent will write logs to on the host. Some environments may require this to be set to a specific directory. | /var/log/skyhook |
 | webhook.enable | Enable the webhook setup in the operator controller. Default is "true" and is required for production. | "true" |
+| webhook.secretName | Name of the Secret the operator stores the webhook certificate in. | webhook-cert |
+| webhook.serviceName | Name of the webhook Service. Empty uses `<fullname>-webhook-service`. The operator puts the same name in the webhook certificate. | "" |
+| webhook.removalImage | `kubectl` image for the chart's maintenance jobs: the two cleanup jobs that run on uninstall and the `selectorMigration` job that runs before an upgrade. Include the registry host, because some container runtimes reject image names without one. | docker.io/alpine/kubectl |
+| webhook.removalTag | Tag of `webhook.removalImage`. | pinned in `values.yaml` |
+| webhook.removalDigest | Digest of `webhook.removalImage`. When set, it decides which image is pulled, so change it together with `webhook.removalTag`, or set it to "" to use the tag alone. | pinned in `values.yaml` |
+| webhookService.ports | Ports of the webhook Service. Keep port 443 and targetPort 9443: the webhook configurations call the Service on 443, and the operator listens on 9443. | name: webhook, port: 443, targetPort: 9443, protocol: TCP |
+| webhookService.type | Type of the webhook Service. | ClusterIP |
 | controllerManager.manager.env.leaderElection | Enable leader election for the operator controller. Default is "true" and is required for production. | "true" |
 | controllerManager.manager.env.logLevel | Log level for the operator controller. If you want more or less logs, change this value to "debug" or "error". | "info" |
+| controllerManager.manager.env.metricsPort | Address the metrics endpoint listens on, as `host:port` or `:port`. If you change the port, set `targetPort` in `metricsService.ports` to the same port. | ":8443" |
+| controllerManager.manager.env.probePort | Address the health probe endpoint listens on, as `host:port` or `:port`. Leave it as is: the Deployment's liveness and readiness probes always use port 8081. | ":8081" |
 | controllerManager.manager.env.reapplyOnReboot | Reapply the packages on reboot. This is useful for systems that are read-only. | "false" |
 | controllerManager.manager.env.jobTtlSucceeded | How long a package-stage Job that succeeded is kept before Kubernetes deletes it (`ttlSecondsAfterFinished`), taking its logs with it. Minimum "1m" — the operator fails to start on anything smaller, so "0" is not a way to disable retention. One exception: a *successful* `uninstall` stage is cleaned up as soon as it finishes and never serves out this TTL, so its logs are unrecoverable (known limitation, tracked in [#443](https://github.com/NVIDIA/nodewright/issues/443)). Failed uninstalls are retained normally. | "1h" |
 | controllerManager.manager.env.jobTtlFailed | The same, for a package-stage Job that failed. Longer than the success TTL by default so failure logs outlive routine successes. Minimum "1m". | "24h" |
@@ -51,6 +64,7 @@ Settings | Description | Default |
 | controllerManager.manager.agent.digest | content-addressable pin for the agent image. Same precedence rules as above: if both tag and digest are provided, the digest controls which image is pulled. | "" |
 | imagePullSecret | the secret used to pull the operator controller image, agent image, and package images. | "" |
 | useHostNetwork | run the operator pods with `hostNetwork: true`. Required in environments where the apiserver is only reachable on the host network. | false |
+| kubernetesClusterDomain | Passed to the operator as the `KUBERNETES_CLUSTER_DOMAIN` environment variable. The operator does not read it at the moment, so changing it has no effect. | cluster.local |
 | estimatedPackageCount | estimated number of packages to be installed on the cluster, this is used to calculate the resources for the operator controller. | 1 |
 | estimatedNodeCount | estimated number of nodes in the cluster, this is used to calculate the resources for the operator controller | 1 |
 | rbac.createSkyhookViewerRole | create the legacy `skyhook-viewer-role` `ClusterRole` with read-only access to `skyhook.nvidia.com` Skyhooks. This migration shim does not grant access to NodeWright resources. | false |
@@ -61,8 +75,18 @@ Settings | Description | Default |
 | limitRange.defaultRequest | namespace-wide default CPU/memory **requests** applied to every container that doesn't set its own. | cpu: 250m, memory: 256Mi |
 | cleanup.enabled | Automatically delete all NodeWright and DeploymentPolicy resources during helm uninstall. Recommended to prevent orphaned CRs. | true |
 | cleanup.jobTimeoutSeconds | Hard deadline for the entire cleanup job during uninstall. The job will be killed if it exceeds this time. | 120 |
+| selectorMigration.enabled | Run a job before each upgrade that deletes the operator's Deployment, so that Helm can recreate it, but only when Helm could not upgrade it in place: its selector differs from the chart's, or the running operator is too old to find its webhook configurations by label. On other upgrades the job changes nothing. Consider turning it off when a GitOps tool manages the Deployment directly. | true |
+| selectorMigration.jobTimeoutSeconds | Hard deadline for the selector migration job. | 120 |
+| metricsService.annotations | Annotations to add to the metrics Service. The endpoint requires HTTPS with a bearer token and serves a self-signed certificate, so add discovery annotations only if your scraper is set up for both. | {} |
+| metricsService.ports | Ports of the metrics Service. `targetPort` has to match the port in `controllerManager.manager.env.metricsPort`. Keep the port name `metrics`: the ServiceMonitor finds the port by that name. | name: metrics, port: 8443, targetPort: 8443, protocol: TCP |
+| metricsService.type | Type of the metrics Service. | ClusterIP |
+| metrics.serviceMonitor.enabled | Render a `ServiceMonitor` so the Prometheus Operator scrapes the operator's metrics. Requires the `monitoring.coreos.com/v1` ServiceMonitor CRD: without it the install fails. Set it together with `metrics.addServiceAccountBinding: true`, `metrics.serviceAccountName` and `metrics.serviceAccountNamespace`, naming the Prometheus ServiceAccount, otherwise the scrape is refused. See [docs/observability/metrics.md](../docs/observability/metrics.md#prometheus-operator-servicemonitor). | false |
+| metrics.serviceMonitor.labels | Extra labels for the `ServiceMonitor`, for a Prometheus that selects monitors by label. kube-prometheus-stack selects `release: <its release name>` by default. | {} |
+| metrics.serviceMonitor.interval | How often to scrape, for example `30s`. Empty uses Prometheus's own default. | "" |
+| metrics.serviceMonitor.metricRelabelings | Relabeling rules applied to the scraped metrics before they are stored, for example to drop some of them. See [docs/observability/metrics.md](../docs/observability/metrics.md#prometheus-operator-servicemonitor). | [] |
 | packagePolicy.enabled | Render an admission policy that restricts which packages, registries and versions may run, and who may add, change or remove them, using the `packagePolicy.deny` and `packagePolicy.allow` values. Requires Kubernetes 1.30 or newer. The chart creates no Roles or bindings for it. See [docs/security/package-policy.md](../docs/security/package-policy.md). | false |
 | packagePolicy.mode | `Deny` refuses violating writes; `Warn` admits them with a warning to the writer; `Audit` admits them and records the violation on the request's audit event, which appears only if the cluster's audit policy logs NodeWright writes, so use `Warn` where you cannot read the audit log. Roll out with `Warn` first. | Deny |
+| runtimeRequired.taintAtRegistration.enabled | Render a MutatingAdmissionPolicy that applies `controllerManager.manager.env.runtimeRequiredTaint` to a new node as it registers, for every NodeWright with `runtimeRequired` and `autoTaintNewNodes` whose selector matches the labels the node registers with, instead of on the operator's next reconcile. Requires Kubernetes 1.36 or newer. See [Tainting at registration](../docs/user-guide/runtime-required.md#tainting-at-registration). | false |
 
 ### NOTES
 

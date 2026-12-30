@@ -19,6 +19,9 @@ __pycache__/
 .triage
 .cr-review/
 
+# Tools installed by the root Makefile
+/bin/
+
 # Working state from the upgrade migration test (k8s-tests/migration)
 k8s-tests/migration/.fingerprint/
 k8s-tests/migration/.old-chart/

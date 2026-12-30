@@ -1005,7 +1005,7 @@ func resetSkyhookBatchState(skyhook SkyhookNodes) {
 func (s *skyhookNodes) UpdateCondition(logger logr.Logger) bool {
 	skyhookStatus := s.Status()
 	readyStatus := metav1.ConditionFalse
-	if s.IsComplete() {
+	if s.IsComplete() && !s.IsPaused() {
 		readyStatus = metav1.ConditionTrue
 	}
 
@@ -1030,6 +1030,13 @@ func (s *skyhookNodes) UpdateCondition(logger logr.Logger) bool {
 		Message:            wrapper.SkyhookReadyConditionMessage(nodeStatuses, nodeNames),
 	}
 
+	// Completed nodes still describe the previous config until the reset reaches node state.
+	if s.skyhook.ConfigUpdatePending {
+		readyCondition.Status = metav1.ConditionFalse
+		if skyhookStatus == v1alpha1.StatusComplete {
+			readyCondition.Reason = wrapper.SkyhookReadyConditionReason(v1alpha1.StatusInProgress)
+		}
+	}
 	changed := wrapper.AddSkyhookConditionWithLegacy(s.skyhook, readyCondition)
 	if changed && wrapper.SkyhookReadyConditionMessageTruncated(byStatus) {
 		logger.WithName("nodewright-ready-condition").V(1).Info(
@@ -1051,6 +1058,7 @@ func (s *skyhookNodes) UpdateCondition(logger logr.Logger) bool {
 		legacyMessage = fmt.Sprintf("Transitioned [%s] -> [%s]", s.priorStatus, skyhookStatus)
 	}
 	legacyTransitionCondition := readyCondition
+	legacyTransitionCondition.Status = readyStatus
 	legacyTransitionCondition.Type = wrapper.LegacySkyhookConditionTransition
 	legacyTransitionReason := string(skyhookStatus)
 	if legacyTransitionReason == "" {
