@@ -69,7 +69,18 @@ spec:
     - assert:
         file: assert-nodewright-disabled.yaml
 
-  # Step 3: Selectively reset only pkg-one. --skip-batch-reset matches the
+  # Step 3: Give each package a distinct config change before the selective reset.
+  - name: seed-config-updates
+    try:
+    - script:
+        timeout: 30s
+        content: |
+          set -eu
+          kubectl patch nodewright cli-reset-package-test --subresource=status --type=merge \
+            -p '{"status":{"configUpdates":{"pkg-one":["one.properties"],"pkg-two":["two.properties"]}}}' -o json |
+            jq -e '.status.configUpdates == {"pkg-one":["one.properties"],"pkg-two":["two.properties"]}'
+
+  # Step 4: Selectively reset only pkg-one. --skip-batch-reset matches the
   # implementation contract for --package (batch state is not reset for a
   # one-package recovery).
   - name: test-reset-package
@@ -79,7 +90,7 @@ spec:
         content: |
           ../nodewright-cli reset cli-reset-package-test --package pkg-one --confirm --skip-batch-reset
 
-  # Step 4: Assert the per-node annotation no longer contains pkg-one|1.2.3 but
+  # Step 5: Assert the per-node annotation no longer contains pkg-one|1.2.3 but
   # still contains pkg-two|2.1.4. The nodeState annotation is JSON-as-string, so
   # we use jq rather than a native chainsaw assert.
   - name: assert-only-pkg-one-removed
@@ -118,3 +129,23 @@ spec:
             echo "node $node: pkg-one removed, pkg-two retained OK"
           done
           exit $fail
+
+  # Step 6: Only pkg-two should still have a recorded change.
+  - name: assert-only-pkg-two-config-remains
+    try:
+    - script:
+        timeout: 30s
+        content: |
+          kubectl get nodewright cli-reset-package-test -o json |
+            jq -e '.status.configUpdates == {"pkg-two":["two.properties"]}'
+
+  # Step 7: pkg-two still has node state, so reset can clear its config even when skipping the batch.
+  - name: skip-batch-reset-clears-config-updates
+    try:
+    - script:
+        timeout: 30s
+        content: |
+          set -eu
+          ../nodewright-cli reset cli-reset-package-test --skip-batch-reset --confirm
+          kubectl get nodewright cli-reset-package-test -o json |
+            jq -e '(.status.configUpdates // {}) == {}'
