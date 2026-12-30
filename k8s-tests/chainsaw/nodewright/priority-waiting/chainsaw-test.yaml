@@ -1,0 +1,199 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: priority-waiting
+  labels:
+    pool: interrupt
+spec:
+  timeouts:
+    assert: 180s
+    exec: 180s
+    cleanup: 120s
+  catch:
+  - script:
+      content: |
+        kubectl get nodewright priority-first priority-middle priority-last -o yaml
+  steps:
+  - name: keep-waiting-nodes-out-of-the-batch
+    try:
+    # Block the worker that the policy would otherwise pick for its only slot.
+    - script:
+        content: |
+          kubectl get nodes kind-worker kind-worker2 -o json |
+            jq -c '.items | sort_by(.metadata.creationTimestamp, .metadata.name) | map(.metadata.name)'
+        outputs:
+        - name: heldWorker
+          value: (parse_json($stdout)[0])
+        - name: freeWorker
+          value: (parse_json($stdout)[1])
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: DeploymentPolicy
+          metadata:
+            name: priority-waiting
+          spec:
+            default:
+              budget:
+                count: 1
+              strategy:
+                fixed:
+                  initialBatch: 1
+    - script:
+        env:
+        - name: HELD_WORKER
+          value: ($heldWorker)
+        content: |
+          set -e
+          for name in priority-first priority-middle priority-last; do
+            ../nodewright-cli reset "$name" --confirm
+          done
+          kubectl taint node "$HELD_WORKER" priority-waiting=true:NoSchedule --overwrite
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: priority-first
+          spec:
+            priority: 1
+            nodeSelectors:
+              matchLabels:
+                kubernetes.io/hostname: ($heldWorker)
+            packages:
+              first:
+                version: "1.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: priority-first
+          status:
+            nodeStatus:
+              (lookup(@, $heldWorker)): blocked
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: priority-middle
+          spec:
+            priority: 2
+            sequencing: all
+            nodeSelectors:
+              matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [kind-worker, kind-worker2]
+            # Only the unfinished predecessor should hold this worker back.
+            additionalTolerations:
+            - key: priority-waiting
+              operator: Exists
+              effect: NoSchedule
+            deploymentPolicy: priority-waiting
+            packages:
+              middle:
+                version: "1.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: priority-last
+          spec:
+            priority: 3
+            nodeSelectors:
+              matchLabels:
+                kubernetes.io/hostname: ($freeWorker)
+            packages:
+              last:
+                version: "1.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: priority-middle
+          status:
+            nodeStatus:
+              (lookup(@, $heldWorker)): waiting
+              (lookup(@, $freeWorker)): complete
+            # Each removal increments the offset, so an extra pick cannot disappear unnoticed.
+            nodeOrderOffset: 1
+            (length(nodePriority || `{}`)): 0
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: priority-last
+          status:
+            nodeStatus:
+              (lookup(@, $freeWorker)): waiting
+            (nodeOrderOffset || `0`): 0
+            (length(nodePriority || `{}`)): 0
+    - script:
+        env:
+        - name: HELD_WORKER
+          value: ($heldWorker)
+        content: |
+          set -e
+          kubectl taint node "$HELD_WORKER" priority-waiting:NoSchedule-
+          # Read both statuses in one snapshot while the held worker catches up.
+          while true; do
+            state=$(kubectl get nodewrights -o json | jq -er '
+              .items | INDEX(.metadata.name)
+              | if .["priority-middle"].status.status == "complete" then "ready"
+                elif (.["priority-last"].status | ((.nodePriority | length) + (.nodeOrderOffset // 0))) > 0
+                then error("priority-last picked a node before priority-middle completed")
+                else "waiting" end')
+            [ "$state" = ready ] && break
+            sleep 1
+          done
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: priority-last
+          status:
+            nodeStatus:
+              (lookup(@, $freeWorker)): complete
+            nodeOrderOffset: 1
+            (length(nodePriority || `{}`)): 0
+    finally:
+    - script:
+        env:
+        - name: HELD_WORKER
+          value: ($heldWorker)
+        content: |
+          kubectl taint node "$HELD_WORKER" priority-waiting:NoSchedule- 2>/dev/null || true

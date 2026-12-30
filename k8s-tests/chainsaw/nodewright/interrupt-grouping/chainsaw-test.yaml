@@ -23,17 +23,10 @@ metadata:
     pool: interrupt
 spec:
   catch:
-      ## if errors, print the most important info
-    - get:
-        apiVersion: v1
-        kind: Node
-        selector: nodewright.nvidia.com/test-node=skyhooke2e
-        format: yaml
-    - get:
-        apiVersion: nodewright.nvidia.com/v1alpha1
-        kind: NodeWright
-        name: interrupt-grouping
-        format: yaml
+  - script:
+      content: |
+        kubectl get nodewright interrupt-grouping interrupt-per-node --ignore-not-found -o yaml --request-timeout=10s
+        kubectl get nodes kind-worker kind-worker2 -o yaml --request-timeout=10s
   timeouts:
     assert: 180s ## needs buffer since it fights with the interrupt test for cordoning nodes
   steps:
@@ -271,3 +264,194 @@ spec:
             nodeStatus:
               (values(@)):
                 - complete
+  - name: group-services-per-node
+    description: Check that a merged restart on one node does not change the services restarted on another.
+    try:
+    # With a DeploymentPolicy the controller builds the batch in creation order, breaking ties by name.
+    - script:
+        content: |
+          kubectl get nodes kind-worker kind-worker2 -o json |
+            jq -c '.items | sort_by(.metadata.creationTimestamp, .metadata.name) | map(.metadata.name)'
+        outputs:
+        - name: firstWorker
+          value: (parse_json($stdout)[0])
+        - name: secondWorker
+          value: (parse_json($stdout)[1])
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: DeploymentPolicy
+          metadata:
+            name: interrupt-per-node
+          spec:
+            default:
+              budget:
+                count: 2
+              strategy:
+                fixed:
+                  initialBatch: 2
+    - create:
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: interrupt-per-node
+            namespace: nodewright
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: interrupt-per-node
+            template:
+              metadata:
+                labels:
+                  app: interrupt-per-node
+              spec:
+                nodeSelector:
+                  kubernetes.io/hostname: ($firstWorker)
+                terminationGracePeriodSeconds: 1
+                containers:
+                - name: workload
+                  image: ghcr.io/nvidia/skyhook/agentless:3.2.3
+                  command: ["sh", "-c", "sleep 1000"]
+    - create:
+        resource:
+          apiVersion: policy/v1
+          kind: PodDisruptionBudget
+          metadata:
+            name: interrupt-per-node
+            namespace: nodewright
+          spec:
+            minAvailable: 1
+            selector:
+              matchLabels:
+                app: interrupt-per-node
+    - assert:
+        resource:
+          apiVersion: policy/v1
+          kind: PodDisruptionBudget
+          metadata:
+            name: interrupt-per-node
+            namespace: nodewright
+          status:
+            currentHealthy: 1
+            disruptionsAllowed: 0
+    - script:
+        env:
+        - name: WORKER
+          value: ($secondWorker)
+        content: |
+          set -e
+          ../nodewright-cli reset interrupt-per-node --confirm
+          # Only the second worker has already finished pkg-b.
+          kubectl annotate node "$WORKER" --overwrite \
+            nodewright.nvidia.com/nodeState_interrupt-per-node='{"pkg-b|2.1.4":{"name":"pkg-b","version":"2.1.4","image":"ghcr.io/nvidia/skyhook/agentless","stage":"post-interrupt","state":"complete"}}'
+    - create:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: interrupt-per-node
+          spec:
+            nodeSelectors:
+              matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: [kind-worker, kind-worker2]
+            deploymentPolicy: interrupt-per-node
+            packages:
+              pkg-a:
+                version: "1.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+                interrupt:
+                  type: service
+                  services: [svc-a]
+              pkg-b:
+                version: "2.1.4"
+                image: ghcr.io/nvidia/skyhook/agentless
+                env:
+                - name: SLEEP_LEN
+                  value: "1"
+                interrupt:
+                  type: service
+                  services: [svc-b]
+    # Hold the first worker in progress so its merged restart is computed before the second one.
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: ($firstWorker)
+            labels:
+              nodewright.nvidia.com/status_interrupt-per-node: in_progress
+            annotations:
+              ("nodewright.nvidia.com/drainBlocked_interrupt-per-node" && length(parse_json("nodewright.nvidia.com/drainBlocked_interrupt-per-node")[?reason == 'PodDisruptionBudget']) > `0`): true
+    - assert:
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            namespace: nodewright
+            labels:
+              nodewright.nvidia.com/name: interrupt-per-node
+              nodewright.nvidia.com/node: ($secondWorker)
+              nodewright.nvidia.com/package: pkg-a-1.2.3
+              nodewright.nvidia.com/stage: interrupt
+          spec:
+            template:
+              spec:
+                nodeName: ($secondWorker)
+                initContainers:
+                - name: pkg-a-init
+                - name: interrupt
+                  args:
+                    ([0]): interrupt
+                    (parse_json(base64_decode([3])).services == `["svc-a"]`): true
+    - delete:
+        ref:
+          apiVersion: policy/v1
+          kind: PodDisruptionBudget
+          name: interrupt-per-node
+          namespace: nodewright
+    - assert:
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            namespace: nodewright
+            labels:
+              nodewright.nvidia.com/name: interrupt-per-node
+              nodewright.nvidia.com/node: ($firstWorker)
+              nodewright.nvidia.com/package: pkg-a-1.2.3
+              nodewright.nvidia.com/stage: interrupt
+          spec:
+            template:
+              spec:
+                nodeName: ($firstWorker)
+                initContainers:
+                - name: pkg-a-init
+                - name: interrupt
+                  args:
+                    ([0]): interrupt
+                    (parse_json(base64_decode([3])).services == `["svc-a","svc-b"]`): true
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: interrupt-per-node
+          status:
+            status: complete
+            nodeStatus:
+              kind-worker: complete
+              kind-worker2: complete
+    finally:
+    - script:
+        timeout: 60s
+        content: |
+          set -e
+          kubectl delete nodewright interrupt-per-node --ignore-not-found --timeout=45s
+          ../nodewright-cli reset interrupt-per-node --confirm
