@@ -914,6 +914,10 @@ worth knowing before you hit them:
 - `drainConfig.timeout` or `drainConfig.gracePeriod` is negative.
 - `nodeSelectors` or `podNonInterruptLabels` is not a valid label selector.
 - `priority` is less than 1, or `sequencing` is not `node` or `all`.
+- `metadata.name` is longer than 50 characters. Per-NodeWright Node labels and
+  annotations embed the name in keys whose name segment Kubernetes caps at 63
+  characters; the longest fixed part (`drainBlocked_`) leaves room for 50. The
+  limit is enforced on create only, because names are immutable.
 
 ### Package level
 
