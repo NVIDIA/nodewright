@@ -91,6 +91,8 @@ NodeWright publishes Kubernetes conditions on `.status.conditions`. The `Ready` 
 | `disabled` | `False` | `Disabled` | Processing is disabled by annotation |
 | `unknown` | `False` | `Unknown` | The operator cannot yet determine a stable state |
 
+After a package `configMap` edit, the nodes can still show `complete` for the previous configuration. While the stored ConfigMap differs from the requested data, `Ready` is `False` for the new generation, even when the NodeWright is paused. Once the operator resets the affected nodes, they must finish the config stage and any required interrupts before `Ready` returns to `True`. If `uninstall.apply` is `true` and the package is absent from every node, its retained ConfigMap does not block readiness.
+
 `.status.status` remains the canonical rollout summary used by the operator's scheduling and state machine. `Ready` exists to expose that state in Kubernetes condition form for standard tooling, while `.status.nodeStatus` remains the authoritative per-node source of truth.
 
 ### Ready Condition Message
