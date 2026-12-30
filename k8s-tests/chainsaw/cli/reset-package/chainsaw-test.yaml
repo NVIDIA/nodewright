@@ -48,6 +48,7 @@ spec:
         timeout: 30s
         content: |
           ../nodewright-cli reset cli-reset-package-test --confirm 2>/dev/null || true
+          kubectl delete nodewright cli-reset-package-test --ignore-not-found
           echo "State reset complete"
 
   # Step 1: Create a two-package Skyhook and wait for both packages to complete
