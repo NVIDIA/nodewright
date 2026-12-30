@@ -490,6 +490,17 @@ kubectl nodewright node unignore worker-1
 
 #### Node Status Columns
 
+In `node list` and `node status`, `STATUS` shows the operator's Status for one
+NodeWright on that node. Both commands read the `nodewright.nvidia.com/status_<name>`
+annotation and report `unknown` if it's missing. The `status` field in JSON and
+YAML has the same value. Possible values are `complete`, `blocked`, `waiting`,
+`disabled`, `paused`, `in_progress`, `erroring` and `unknown`.
+
+With operator v0.20.0 or later, run `node status -o wide` during a retry to see
+both values. The package's `STATE` can be `erroring` while the node's `STATUS`
+is still `in_progress`. The `node list` summary counts that node as in progress.
+Only nodes with an `erroring` Status show up as `ERRORING` in the table.
+
 `node status` reports two cordon columns alongside the rollout state. They appear
 in the default table, in `-o wide`, and as fields in `-o json` / `-o yaml`:
 
@@ -536,11 +547,12 @@ package state still gets one row. It has no NodeWright: `-` in
 `SKYHOOK`, `STATUS` and `PACKAGES`, and in the package columns of `-o wide`, and an
 empty `skyhookName` in `-o json` / `-o yaml`. `--nodewright` leaves those rows out.
 
-Deleting a NodeWright does not by itself leave a node in that state. The deletion keeps
-the node's package state for every package it did not uninstall, since those files are
-still on the host (see [CR Deletion](uninstall.md#cr-deletion-finalizer)), so the node
-keeps a row for the deleted NodeWright. That row goes away once
-`kubectl nodewright node reset <node> --nodewright <name>` clears the state.
+If you [delete a NodeWright](uninstall.md#cr-deletion-finalizer) and leave packages
+installed on the node, `node status` keeps a row for that NodeWright. Deletion
+removes the `nodewright.nvidia.com/status_<name>` annotation, so the row shows
+`unknown` in `STATUS` even if every package is `complete`. A script that waits for
+every row to show `complete` can wait indefinitely. The row disappears when
+`kubectl nodewright node reset <node> --nodewright <name>` clears the package state.
 
 #### Node Flags
 
