@@ -222,7 +222,7 @@ func (r *NodeWrightWebhook) ValidateDelete(ctx context.Context, skyhook *NodeWri
 // checking in Validate() would block reconciliation of existing over-long
 // NodeWrights after an upgrade.
 func validateName(name string) error {
-	maxName := MaxNodeWrightNameLength()
+	maxName := MaxNodeWrightNameLength
 	if len(name) > maxName {
 		return fmt.Errorf("name is %d characters; NodeWright names are limited to %d because they are embedded in Node annotation keys", len(name), maxName)
 	}

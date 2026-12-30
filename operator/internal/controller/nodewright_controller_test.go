@@ -6459,7 +6459,7 @@ var _ = Describe("HandleMigrations with an existing over-long NodeWright", func(
 
 		legacy := &v1alpha1.NodeWright{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:        strings.Repeat("a", v1alpha1.MaxNodeWrightNameLength()+1),
+				Name:        strings.Repeat("a", v1alpha1.MaxNodeWrightNameLength+1),
 				Generation:  1,
 				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version": version.VERSION},
 			},

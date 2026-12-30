@@ -17,7 +17,6 @@ package v1alpha1
 
 import (
 	"fmt"
-	"strings"
 )
 
 const (
@@ -31,6 +30,12 @@ const (
 	cordonKeyPrefix       = "cordon_"
 	drainStartKeyPrefix   = "drainStart_"
 	drainBlockedKeyPrefix = "drainBlocked_"
+
+	// MaxNodeWrightNameLength is the longest NodeWright name for which every
+	// per-NodeWright key fits within Kubernetes' 63-character label/annotation key
+	// name segment limit. drainBlocked_ is the longest prefix; if a new key builder
+	// uses a longer prefix, update this expression.
+	MaxNodeWrightNameLength = maxNodeKeyNameLength - len(drainBlockedKeyPrefix)
 
 	// CordonAnnotationPrefix is the prefix of the per-NodeWright annotation
 	// marking a Node as cordoned by that NodeWright.
@@ -65,27 +70,4 @@ func DrainStartAnnotationKey(name string) string { return perNodeWrightKey(drain
 // pods blocking an interrupt drain on a Node.
 func DrainBlockedAnnotationKey(name string) string {
 	return perNodeWrightKey(drainBlockedKeyPrefix, name)
-}
-
-// MaxNodeWrightNameLength returns the longest NodeWright name for which every
-// per-NodeWright key fits within Kubernetes' 63-character label/annotation key
-// name segment limit. Every new per-NodeWright Node key builder must be added to
-// the list below, or the limit will not account for it.
-func MaxNodeWrightNameLength() int {
-	builders := []func(string) string{
-		NodeStateAnnotationKey,
-		StatusMetadataKey,
-		VersionAnnotationKey,
-		CordonAnnotationKey,
-		DrainStartAnnotationKey,
-		DrainBlockedAnnotationKey,
-	}
-	longestFixedPart := 0
-	for _, build := range builders {
-		fixedPart := strings.TrimPrefix(build(""), METADATA_PREFIX+"/")
-		if len(fixedPart) > longestFixedPart {
-			longestFixedPart = len(fixedPart)
-		}
-	}
-	return maxNodeKeyNameLength - longestFixedPart
 }

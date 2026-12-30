@@ -1147,9 +1147,9 @@ var _ = Describe("NodeWright Webhook", func() {
 	Context("NodeWright name length limit", func() {
 		It("derives the limit from the per-NodeWright key builders", func() {
 			const want = 63 - len("drainBlocked_")
-			Expect(MaxNodeWrightNameLength()).To(Equal(want))
+			Expect(MaxNodeWrightNameLength).To(Equal(want))
 
-			maxName := strings.Repeat("a", MaxNodeWrightNameLength())
+			maxName := strings.Repeat("a", MaxNodeWrightNameLength)
 			keys := map[string]string{
 				"node state":    NodeStateAnnotationKey(maxName),
 				"status":        StatusMetadataKey(maxName),
@@ -1163,11 +1163,11 @@ var _ = Describe("NodeWright Webhook", func() {
 				Expect(len(nameSegment)).To(BeNumerically("<=", 63), "%s key %q has a %d-character name segment", label, key, len(nameSegment))
 			}
 			Expect(len(DrainBlockedAnnotationKey(maxName)) - len(METADATA_PREFIX) - 1).To(Equal(63))
-			Expect(len(DrainBlockedAnnotationKey(strings.Repeat("a", MaxNodeWrightNameLength()+1))) - len(METADATA_PREFIX) - 1).To(Equal(64))
+			Expect(len(DrainBlockedAnnotationKey(strings.Repeat("a", MaxNodeWrightNameLength+1))) - len(METADATA_PREFIX) - 1).To(Equal(64))
 		})
 
 		It("rejects a name one character over the limit on create and accepts the longest allowed name", func() {
-			limit := MaxNodeWrightNameLength()
+			limit := MaxNodeWrightNameLength
 
 			longestAccepted := &NodeWright{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("a", limit)}}
 			_, err := nodewrightWebhook.ValidateCreate(ctx, longestAccepted)
