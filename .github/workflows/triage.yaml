@@ -54,7 +54,7 @@ jobs:
   triage:
     name: Auto-Triage Issues
     if: github.event_name == 'issues' && github.event.action == 'opened'
-    # Shared with the state job and assign.yaml: all of them read an issue's
+    # Shared with the state job, assign.yaml and pr-issue-claim.yaml: all of them read an issue's
     # labels and then change them, so they run one at a time across the repo
     # rather than interleaving on the same issue. queue: max because the
     # default keeps a single pending run and cancels the one it replaces.

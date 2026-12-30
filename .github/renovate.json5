@@ -50,6 +50,26 @@
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+_VERSION \\?= (?<currentValue>\\S+)",
       ],
     },
+    {
+      // The chart splits its kubectl image over three values. Matching them
+      // together moves the tag and the digest in one update, and the digest
+      // alone when the same tag is rebuilt. Quotes are optional. See #1181.
+      customType: "regex",
+      managerFilePatterns: ["/^chart/values\\.yaml$/"],
+      matchStrings: [
+        "removalImage: [\"']?docker\\.io/(?<depName>[^\\s\"']+)[\"']?\\s+removalTag: [\"']?(?<currentValue>[^\\s\"']+)[\"']?\\s+removalDigest: [\"']?(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      datasourceTemplate: "docker",
+    },
+    {
+      // The Fern CLI that builds and publishes the docs site, in CI and for
+      // `make fern`.
+      customType: "regex",
+      managerFilePatterns: ["/^fern/fern\\.config\\.json$/"],
+      matchStrings: ["\"version\": \"(?<currentValue>[^\"]+)\""],
+      depNameTemplate: "fern-api",
+      datasourceTemplate: "npm",
+    },
   ],
 
   packageRules: [
@@ -145,6 +165,24 @@
       // library groups.
       groupName: "build tools",
       matchManagers: ["custom.regex"],
+    },
+    {
+      // Shipped to chart users, so it gets its own PR. Must stay after the
+      // "build tools" rule, which matches every custom.regex dependency. No
+      // allowedVersions: the maintenance Jobs only get and delete resources.
+      groupName: "kubectl image",
+      matchManagers: ["custom.regex"],
+      matchFileNames: ["chart/values.yaml"],
+      addLabels: ["component/chart"],
+    },
+    {
+      // Fern releases more than once a day, so propose one bump a week. Must
+      // stay after the "build tools" rule, which matches every custom.regex
+      // dependency.
+      groupName: "Fern CLI",
+      matchManagers: ["custom.regex"],
+      matchFileNames: ["fern/fern.config.json"],
+      schedule: ["* * * * 1"],
     },
     {
       groupName: "kubernetes",

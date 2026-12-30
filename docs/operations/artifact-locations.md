@@ -13,9 +13,9 @@ Older locations are **frozen, not deleted**: they still serve the versions they 
 | Helm chart (OCI) | `oci://ghcr.io/nvidia/nodewright/charts/nodewright` |
 | CLI (`kubectl nodewright`) | `ghcr.io/nvidia/nodewright/cli` (OCI artifact, one binary per platform), and [GitHub Releases](https://github.com/NVIDIA/nodewright/releases) `cli/*` tags, archives named `nodewright_<version>_<os>_<arch>` |
 
-The chart's defaults in `chart/values.yaml` pull the images from `ghcr.io`, pinned by digest. Release signatures, SBOMs and provenance are attached to the GHCR images; see [Verify release signatures and attestations](../contributing/release-process.md#verify-release-signatures-and-attestations).
+The chart's defaults in `chart/values.yaml` pull the images from `ghcr.io`, pinned by digest. Release signatures, SBOMs and provenance are attached to the GHCR images; see [Verify release signatures and attestations](https://github.com/NVIDIA/nodewright/blob/main/docs/contributing/release-process.md#verify-release-signatures-and-attestations).
 
-Releases are also staged to NGC: operator and agent images, the CLI artifact and the OCI Helm chart are copied from GHCR to NGC's private registry with the same digests, and the chart package is also uploaded to an NGC Helm repository. NVIDIA's internal release process promotes them from there to the public `nvcr.io/nvidia` catalog and NGC Helm repository. The staging locations are not meant to be pulled from directly; see [Distribution: ghcr.io, staged to NGC](../contributing/release-process.md#distribution-ghcrio-staged-to-ngc).
+Releases are also staged to NGC: operator and agent images, the CLI artifact and the OCI Helm chart are copied from GHCR to NGC's private registry with the same digests, and the chart package is also uploaded to an NGC Helm repository. NVIDIA's internal release process promotes them from there to the public `nvcr.io/nvidia` catalog and NGC Helm repository. The staging locations are not meant to be pulled from directly; see [Distribution: ghcr.io, staged to NGC](https://github.com/NVIDIA/nodewright/blob/main/docs/contributing/release-process.md#distribution-ghcrio-staged-to-ngc).
 
 ## Operator image
 

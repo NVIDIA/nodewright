@@ -17,10 +17,7 @@
 blank_issues_enabled: true
 
 contact_links:
-  - name: Ask a Question
-    url: https://github.com/NVIDIA/nodewright/discussions
-    about: Please ask any questions here.
-  - name: Chat on Slack
+  - name: Ask a Question on Slack
     url: https://inviter.co/dsx-ai-factory
     about: "Join the DSX AI Factory Slack workspace, then join the #nodewright channel."
   - name: Report a Security Vulnerability

@@ -122,11 +122,11 @@ git branch -r | grep release/
 
 ## Changelogs
 
-Each component has a machine-generated `CHANGELOG.md` (regenerated from git history by `scripts/gen-changelog.sh`; do not hand-edit) and a human-authored `RELEASE_NOTES.md` for behavior changes and upgrade steps. See the "Changelogs and Release Notes" section of [release-process.md](../contributing/release-process.md) for the tooling and the generate-vs-curate split.
+Each component has a machine-generated `CHANGELOG.md` (regenerated from git history by `scripts/gen-changelog.sh`; do not hand-edit) and a human-authored `RELEASE_NOTES.md` for behavior changes and upgrade steps. See the "Changelogs and Release Notes" section of [release-process.md](https://github.com/NVIDIA/nodewright/blob/main/docs/contributing/release-process.md) for the tooling and the generate-vs-curate split.
 
 ## Release Process
 
-For step-by-step instructions on how to release components, see [release-process.md](../contributing/release-process.md).
+For step-by-step instructions on how to release components, see [release-process.md](https://github.com/NVIDIA/nodewright/blob/main/docs/contributing/release-process.md).
 
 **CI/CD triggers on git tags:**
 

@@ -39,7 +39,18 @@ spec:
   - try:
     - script:
         content: |
-          ## Install helm chart
+          set -e
+          # Seed a cycle as it could have existed before admission checked dependencies.
+          ../install-helm-chart.sh webhooks - <<'VALUES'
+          controllerManager:
+            replicas: 0
+            podDisruptionBudget:
+              minAvailable: 0
+          webhook:
+            enable: false
+          VALUES
+          kubectl wait --for=condition=Established crd/nodewrights.nodewright.nvidia.com
+          kubectl create -f cyclic-nodewright.yaml
           ../install-helm-chart.sh webhooks
     - assert:
         file: assert-scheduled.yaml
@@ -49,19 +60,48 @@ spec:
         duration: 5s
     - script:
         content: |
-          ## Create invalid skyhook
-          kubectl apply -f invalid-nodewright.yaml 2>err.txt
-          ec=$?
-          cat err.txt
-          if [ $ec -eq 0 ]; then
-            echo "ERROR: invalid CR was accepted"
-            exit 1
-          fi
-          if ! grep -q "admission webhook \"validate-nodewright.nvidia.com\" denied the request" err.txt; then
-            echo "ERROR: Did not get expected webhook validation error"
-            cat err.txt
-            exit 1
-          fi
+          set -e
+          expect_denied() {
+            webhook="validate-$1.nvidia.com"
+            reason=$2
+            shift 2
+            if out=$(kubectl "$@" --dry-run=server 2>&1); then
+              echo "Expected $webhook to reject $*"
+              exit 1
+            fi
+            echo "$out" | grep -F "admission webhook \"$webhook\" denied the request" | grep -F "$reason" || {
+              echo "Expected $webhook to report '$reason', got: $out"
+              exit 1
+            }
+          }
+
+          expect_denied nodewright 'missing: [milkshake|1.2.3]' create -f invalid-nodewright.yaml
+          cycle='dependency cycle: pkg-a|1.2.3 -> pkg-b|2.1.4 -> pkg-a|1.2.3'
+          kubectl annotate nodewright webhook-cycle nodewright.nvidia.com/pause=true --dry-run=server
+          kubectl patch nodewright webhook-cycle --type=merge -p '{"spec":{"priority":100}}' --dry-run=server
+          expect_denied nodewright "$cycle" patch nodewright webhook-cycle --type=merge \
+            -p '{"spec":{"packages":{"pkg-a":{"image":"example/changed"}}}}'
+          expect_denied nodewright 'missing: [absent|1.0.0]' patch nodewright webhook-cycle --type=merge \
+            -p '{"spec":{"packages":{"pkg-a":{"dependsOn":{"absent":"1.0.0"}}}}}'
+
+          kubectl delete nodewright webhook-cycle --timeout=60s
+          expect_denied nodewright "$cycle" create -f cyclic-nodewright.yaml
+          sed -e 's|^apiVersion: nodewright\.nvidia\.com/|apiVersion: skyhook.nvidia.com/|' \
+              -e 's|^kind: NodeWright$|kind: Skyhook|' cyclic-nodewright.yaml |
+            expect_denied skyhook "$cycle" create -f -
+          expect_denied nodewright 'dependency cycle: pkg-a|1.2.3 -> pkg-a|1.2.3' create -f - <<'SELF'
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: webhook-self-dependency
+          spec:
+            packages:
+              pkg-a:
+                version: "1.2.3"
+                image: ghcr.io/nvidia/skyhook/agentless
+                dependsOn:
+                  pkg-a: "1.2.3"
+          SELF
     - script:
         content: |
           ## Create invalid DeploymentPolicy
@@ -241,5 +281,11 @@ spec:
     finally:
     - script:
         content: |
-          ## Remove helm chart
-          ../uninstall-helm-chart.sh webhooks || true
+          set -e
+          trap '../uninstall-helm-chart.sh webhooks || true' EXIT
+
+          # Delete the fixture while the operator can still clear its finalizer.
+          crd=$(kubectl get crd nodewrights.nodewright.nvidia.com --ignore-not-found -o name)
+          if [ -n "$crd" ]; then
+            kubectl delete nodewright webhook-cycle --ignore-not-found --timeout=60s
+          fi
