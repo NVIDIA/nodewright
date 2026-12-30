@@ -66,8 +66,10 @@ type SkyhookNode interface {
 	UpdateCondition()
 	// HasSkyhookAnnotations reports whether the node has any Skyhook operator annotations.
 	HasSkyhookAnnotations() bool
-	// CleanupSCRMetadata removes all operator-managed annotations, labels, and node conditions for this Skyhook.
+	// CleanupSCRMetadata removes all operator-managed annotations and labels for this Skyhook.
 	CleanupSCRMetadata()
+	// ConditionTypes returns the types of the node conditions this Skyhook set.
+	ConditionTypes() []corev1.NodeConditionType
 }
 
 // SkyhookNodeOnly wraps a Node with only a Skyhook name. Use it when you need
@@ -870,7 +872,8 @@ func (node *skyhookNode) UpdateCondition() {
 }
 
 // CleanupSCRMetadata removes all operator-managed annotations and labels for this
-// Skyhook from the node, plus any node conditions set by this Skyhook.
+// Skyhook from the node. It leaves the node conditions alone: they live in
+// .status, which a patch of the Node itself cannot change.
 //
 // The nodeState annotation is preserved if it still records packages that were
 // not uninstalled (D2 semantics: non-absent entry = files remain on host). The
@@ -909,16 +912,16 @@ func (node *skyhookNode) CleanupSCRMetadata() {
 			node.updated = true
 		}
 	}
+}
 
-	// Remove node conditions set by this Skyhook
-	condPrefix := corev1.NodeConditionType(fmt.Sprintf("%s/%s/", v1alpha1.METADATA_PREFIX, node.skyhookName))
-	filtered := make([]corev1.NodeCondition, 0, len(node.Node.Status.Conditions))
+// ConditionTypes returns the types of the node conditions this Skyhook set.
+func (node *skyhookNode) ConditionTypes() []corev1.NodeConditionType {
+	condPrefix := fmt.Sprintf("%s/%s/", v1alpha1.METADATA_PREFIX, node.skyhookName)
+	var owned []corev1.NodeConditionType
 	for _, c := range node.Node.Status.Conditions {
-		if !strings.HasPrefix(string(c.Type), string(condPrefix)) {
-			filtered = append(filtered, c)
-		} else {
-			node.updated = true
+		if strings.HasPrefix(string(c.Type), condPrefix) {
+			owned = append(owned, c.Type)
 		}
 	}
-	node.Node.Status.Conditions = filtered
+	return owned
 }

@@ -7,6 +7,14 @@
 
 Want to contribute to Skyhook (NodeWright)? We welcome bug reports, feature requests, and pull requests.
 
+## Before You Write Code
+
+1. Find an issue labeled `ready`, or [open one](#filing-issues). See [Finding work](#finding-work).
+2. Check that nobody has it: no assignee, and no open pull request linked in its sidebar.
+3. Comment `/assign` on it, and start once the bot has assigned it to you.
+
+A pull request for an issue someone else is already working on may be closed automatically. If you use a coding agent, make sure it follows these steps too. Trivial fixes and security reports [work differently](#open-an-issue-first).
+
 ## Code of Conduct
 
 This project is governed by the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating you are expected to uphold it. Report unacceptable behavior to GitHub_Conduct@nvidia.com. See [Community standards](#community-standards) for how reports are handled.
@@ -51,13 +59,28 @@ Claim an issue by commenting on it, and a bot will handle the assignment:
 - `/assign @user`: assign one other person (only if the issue is unassigned).
 - `/unassign`: release your claim on the issue.
 
-We use a single-owner model: an issue is assigned to at most one person. `/assign` is refused while the issue already has an assignee, and `/unassign` only ever removes your own claim, so nobody can drop someone else's. GitHub only lets you assign the commenter/self, someone who has commented on the issue, a user with write access, or an org member with read access; if a requested user cannot be assigned, the bot replies to say so. `/assign` is also refused when the person being assigned is already at the [work-in-progress limit](#work-in-progress-limit) for issues, and the bot lists the issues they hold. Claiming an Epic or Initiative is never refused, since those do not count toward the limit.
+We use a single-owner model: an issue is assigned to at most one person. `/assign` is refused while the issue already has an assignee, and `/unassign` only ever removes your own claim, so nobody can drop someone else's. GitHub only lets you assign the commenter/self, someone who has commented on the issue, a user with write access, or an org member with read access; if a requested user cannot be assigned, the bot replies to say so. `/assign` is also refused when the person being assigned is already at the [work-in-progress limit](#work-in-progress-limit) for issues, and the bot lists the issues they hold. It is refused as well when someone else already has an open pull request that closes the issue, unless yours was opened first or a maintainer with write access assigns it. The limit never blocks claiming an Epic or Initiative, since those do not count toward it.
 
 An issue can only be claimed once it is `ready`, the [state](#issue-states) that means a maintainer has confirmed the work is wanted and can start now. In any other state, `/assign` is refused, with two exceptions. The person who opened an issue can claim it for themselves (`/assign`, not `/assign @someone-else`) unless it is `blocked`, so you can file an issue and open its pull request together. That claim does not change the issue's state, and a maintainer may still decide the work is not wanted; the bot says so when it assigns you. Maintainers with write access are never refused because of the issue's state: claiming a `needs-triage` issue is itself a triage decision, so once the claim lands the bot marks it `ready`. A maintainer claiming a `blocked` or `needs-info` issue leaves its state alone.
 
 Maintainers with write access can also assign themselves from the issue sidebar, and assigning a `needs-triage` issue that way marks it `ready` too. The rule is the same either way: assigned first, then work.
 
 If you stop working on an issue, `/unassign` so someone else can pick it up.
+
+### What happens if you did not claim it
+
+When you open a pull request, a bot checks who has the issues it closes. Someone has an issue when they are assigned to it or have an earlier open pull request that closes it.
+
+| Who has the issue | What the bot does |
+| --- | --- |
+| You | Nothing |
+| Nobody | Assigns it to you, under the same rules as `/assign`. If it cannot, it tells you why and leaves the pull request open. |
+| Someone else, and they are active | Closes your pull request and links to their work |
+| Someone else, but they have been silent for 14 days | Leaves your pull request open and labels it `competing-pr`. A maintainer decides which one goes ahead, then removes the label. |
+
+Silent means no comment, review or push. Time spent waiting for a maintainer to review does not count against anyone. The bot leaves a pull request open, with the same label, when the case is less clear: when it also closes an issue nobody else has, or when the other person was assigned after you opened it. Once a maintainer has been asked to decide, the bot no longer closes it.
+
+If the bot closed your pull request and you think it should go ahead, say why on it. A maintainer can reopen it, and the bot then leaves it alone. Pull requests from maintainers with write access and from Renovate and Dependabot are not checked, and neither are those that close no issue.
 
 ### Issue states
 
@@ -93,7 +116,7 @@ At the limit, get something merged or closed, or release an issue with `/unassig
 
 ### Open an issue first
 
-Every pull request starts with an issue that is assigned to its author. Open one, or find an existing one and claim it as described in [Claiming an Issue](#claiming-an-issue). The issue is where we confirm the change is wanted, agree on an approach, and tell you if something similar is already in flight, all of which are cheaper to sort out before you have a branch. A pull request with no linked issue, or whose issue is assigned to someone else, may be closed and asked to start over from the issue.
+Every pull request starts with an issue that is assigned to its author. Open one, or find an existing one and claim it as described in [Claiming an Issue](#claiming-an-issue). The issue is where we confirm the change is wanted, agree on an approach, and tell you if something similar is already in flight, all of which are cheaper to sort out before you have a branch. A pull request with no linked issue may be closed and asked to start over from the issue, and one whose issue someone else is working on [is closed automatically](#what-happens-if-you-did-not-claim-it).
 
 Three exceptions:
 
@@ -114,7 +137,7 @@ Reference the issue in your PR description (`closes #<issue>`) so it closes on m
 
 ### Running the CI checks locally
 
-**Use the Makefile.** CI does: the operator workflow runs `make $MAKE_TARGETS` from `operator/`, and its unit lane is literally `vet lint unit-tests`. Running `make vet lint unit-tests` on your machine runs the gate, not an approximation of it. Run all three: `make unit-tests` on its own does not lint, and only `make test` (the heavy full suite) pulls in `fmt vet lint` for you. If your change touches no code, none of this applies; say so in the pull request and move on.
+**Use the Makefile.** CI does: the operator workflow runs `make $MAKE_TARGETS` from `operator/`, and its unit lane is literally `vet lint unit-tests`. Running `make vet lint unit-tests` on your machine runs the gate, not an approximation of it. Run all three: `make unit-tests` on its own does not lint, and only `make test` (the heavy full suite) pulls in `fmt vet lint` for you. If your change touches only docs, `make docs-check` from the root is all you need.
 
 The targets also do a lot of work you would otherwise have to remember: they pass `-mod=vendor`, apply license headers, sequence CRD, deepcopy and mock generation, and install the tooling they need (envtest, ginkgo, golangci-lint) into `operator/bin/`, so a missing tool is never a reason to skip a suite. Raw `go test`, `go build` and `golangci-lint run` skip some of that, which is how you end up debugging a failure that has nothing to do with your change. `make help` lists what is available.
 
@@ -140,6 +163,9 @@ make fmt                 # gofmt + license headers
 
 # Repo-wide (from the root)
 make license-header-check   # the same gate CI runs
+make fern                   # the Fern CLI at the version CI uses, in bin/fern
+make docs-check             # the docs site builds from your working copy, as CI checks
+make docs-preview           # the same site, on localhost
 ```
 
 `make unit-tests` and `make lint` need nothing beyond Go and the Makefile. The e2e suites are the exception, and they need two things you install yourself: a working `kind` (pinned in [`operator/versions.yaml`](operator/versions.yaml)) and a running container runtime. `DOCKER_CMD` defaults to `docker`; pass `DOCKER_CMD=podman` if that is what you run. The Makefile downloads ctlptl and chainsaw, but not those.
@@ -153,7 +179,7 @@ Renovate owns Go module, Go toolchain, and container dependency updates, includi
 Updates are grouped so they arrive as a few PRs rather than many that have to be merged back to back:
 
 - Dependabot opens one weekly PR covering every GitHub Actions bump.
-- Renovate groups: `Go toolchain`, `kubernetes`, `golang-x`, `opentelemetry`, `ginkgo` (library and CLI together), `build tools` (every other `deps.mk` pin), `Go dependencies` (minor and patch bumps of any other direct Go module), `Go indirect dependencies`, and `security updates` (every open advisory fix in one PR). Major updates of direct Go modules each get their own PR, because they usually need code changes.
+- Renovate groups: `Go toolchain`, `kubernetes`, `golang-x`, `opentelemetry`, `ginkgo` (library and CLI together), `build tools` (every other `deps.mk` pin), `kubectl image` (the image of the chart's maintenance Jobs, tag and digest together), `Go dependencies` (minor and patch bumps of any other direct Go module), `Go indirect dependencies`, and `security updates` (every open advisory fix in one PR). Major updates of direct Go modules each get their own PR, because they usually need code changes.
 
 The `go` directives in `operator/go.mod` and `agent/go.mod` are the source of truth for the toolchain used by CI and release builds. Renovate updates both directives in one standalone pull request, then runs `go mod tidy`, `go mod vendor`, and `make notices` so vendored builds and third-party notices remain reproducible.
 

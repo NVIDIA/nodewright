@@ -7,6 +7,7 @@ This directory contains user and operator documentation for NodeWright. Here you
 - [Overview](getting-started/overview.md): What NodeWright is and how it works.
 - [Quickstart](getting-started/quickstart.md): Install NodeWright and run a hello-world package on one node.
 - [Installation](getting-started/installation.md): Install NodeWright via Helm.
+- [Argo CD installation](getting-started/argocd.md): Order operator and consumer Applications and gate sync waves on NodeWright readiness.
 - [Migration from Skyhook](getting-started/migration.md): Transition guide from Skyhook to NodeWright.
 - [Examples](../examples/README.md): Runnable manifests for dependencies, uninstall, ordering, secrets, runtime-required, deployment policies, and interrupts.
 

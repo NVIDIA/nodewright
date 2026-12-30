@@ -144,7 +144,7 @@ Per-row coverage artifacts are named `operator-coverage-<test-suite>[-<pool>]-k8
 
 The `main` ruleset requires one check from pull request CI: **`ci-gate`**, the last job in `.github/workflows/merge-gate.yaml`. Commit linting is required separately, as **`Git commit linting`**, because it also reruns when a PR's title or body is edited and nothing else should.
 
-Apart from commit linting, `merge-gate.yaml` is the only workflow whose results gate merge. A few others still run on `pull_request` as advisory checks, outside `ci-gate`: `actionlint.yaml`, `fern-docs-ci.yml`, `fern-docs-preview-build.yml` and `vuln-scan-images.yaml`. Merge Gate's `check-paths` job decides from the changed files which component workflows are needed, and calls each one through `workflow_call` as a real job paired with a `-skip` job whose `if:` is the inverse:
+Apart from commit linting, `merge-gate.yaml` is the only workflow whose results gate merge. A few others still run on `pull_request` as advisory checks, outside `ci-gate`: `actionlint.yaml`, `fern-docs-ci.yml` and `vuln-scan-images.yaml`. Merge Gate's `check-paths` job decides from the changed files which component workflows are needed, and calls each one through `workflow_call` as a real job paired with a `-skip` job whose `if:` is the inverse:
 
 | Job | Workflow | Runs when |
 | --- | --- | --- |
