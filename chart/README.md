@@ -28,7 +28,7 @@ Settings | Description | Default |
 | controllerManager.selectors | add node selectors to the controller manager pod | {} |
 | controllerManager.nodeAffinity.matchExpressions | advanced node affinity expressions for the controller manager pod. Cannot be used together with `controllerManager.selectors` — choose one. | [] |
 | controllerManager.replicas | Number of operator pods to run. Use 2 or more in production. With more than 1, `controllerManager.manager.env.leaderElection` has to be "true". | 2 |
-| controllerManager.podDisruptionBudget.minAvailable | `minAvailable` of the operator's PodDisruptionBudget. A number has to be lower than `controllerManager.replicas`, or the chart fails to render; a percentage such as "50%" is not checked. With 0 or no value, no PodDisruptionBudget is created. | 1 |
+| controllerManager.podDisruptionBudget.minAvailable | `minAvailable` of the operator's PodDisruptionBudget. A number has to be lower than `controllerManager.replicas`, or the chart fails to render; a percentage such as "50%" is not checked. Set it to null to create no PodDisruptionBudget. | 1 |
 | controllerManager.serviceAccount.annotations | Annotations to add to the operator's ServiceAccount. | {} |
 | controllerManager.manager.containerSecurityContext | `securityContext` of the manager container. | allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL] |
 | controllerManager.manager.env.copyDirRoot | Directory for which the operator will work from on the host. Some environments may require this to be set to a specific directory. | /var/lib/skyhook |
