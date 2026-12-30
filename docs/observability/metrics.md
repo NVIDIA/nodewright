@@ -268,6 +268,18 @@ metrics:
 * **The ServiceMonitor CRD must exist first.** Without `monitoring.coreos.com/v1` in the cluster, `helm install` and `helm upgrade` fail with `no matches for kind "ServiceMonitor"`.
 * **The Prometheus ServiceAccount needs access to `/metrics`.** `addServiceAccountBinding`, `serviceAccountName` and `serviceAccountNamespace` bind it to the chart's metrics-reader ClusterRole. Name the ServiceAccount the Prometheus pods run as, not the Prometheus Operator's own; `kubectl get prometheus -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,SA:.spec.serviceAccountName` shows it. Without that access, the target is discovered but every scrape is refused with a 403. kube-prometheus-stack's default ClusterRole already grants `get` on `/metrics`, so there the binding is a safeguard; a Prometheus with its own RBAC usually needs it.
 * **Your Prometheus must select the monitor.** kube-prometheus-stack by default selects only monitors labelled `release: <its release name>`, which is what `serviceMonitor.labels` is for. If the target never appears, compare the labels with `serviceMonitorSelector` and `serviceMonitorNamespaceSelector` on your `Prometheus` resource.
+* **Optional: scrape interval and metric filtering.** `serviceMonitor.interval` sets how often Prometheus scrapes; unset, it uses its own default. `serviceMonitor.metricRelabelings` takes relabeling rules that run on the scraped metrics before they are stored. This example scrapes every 30 seconds and drops the Go runtime metrics:
+
+  ```yaml
+  metrics:
+    serviceMonitor:
+      interval: 30s
+      metricRelabelings:
+      - action: drop
+        sourceLabels: [__name__]
+        regex: go_.*
+  ```
+
 * **Keep the port name `metrics`** if you override `metricsService.ports`: the monitor finds the port by that name.
 
 Prometheus sends its ServiceAccount token and skips certificate verification, because each operator pod has its own self-signed certificate. The monitor therefore selects only the chart's metrics Service, in the release namespace. The token is read through `bearerTokenFile`, which a Prometheus with `arbitraryFSAccessThroughSMs.deny: true` does not allow; use a scrape job of your own there.

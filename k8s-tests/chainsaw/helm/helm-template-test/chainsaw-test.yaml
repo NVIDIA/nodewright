@@ -957,6 +957,8 @@ spec:
               - action: keep
                 (sourceLabels == ['__meta_kubernetes_service_name']): true
                 regex: acme-controller-manager-metrics-service
+              (interval == null): true
+              (metricRelabelings == null): true
             selector:
               (length(matchLabels)): 3
               matchLabels:
@@ -991,6 +993,56 @@ spec:
             exit 1
           fi
           render webhook-service.yaml | grep -q 'app.kubernetes.io/component: webhook'
+
+  ## The relabeling that drops other Services has to survive next to the user's
+  ## metricRelabelings, since it limits where Prometheus sends its token.
+  - name: service-monitor-scrape-options
+    try:
+    - script:
+        env:
+        - name: CHART
+          value: ($CHART)
+        - name: CHAINSAW_BIN
+          value: ($CHAINSAW_BIN)
+        content: |
+          set -e
+          cat <<'VALUES' > /tmp/service-monitor-options-values.yaml
+          metrics:
+            serviceMonitor:
+              enabled: true
+              interval: 30s
+              metricRelabelings:
+              - action: drop
+                sourceLabels: [__name__]
+                regex: go_.*
+              - action: labeldrop
+                regex: pod
+          VALUES
+          helm template test-release ${CHART} -n nodewright \
+            -f /tmp/service-monitor-options-values.yaml \
+            -s templates/metrics-servicemonitor.yaml > /tmp/service-monitor-options.yaml
+          cat <<'EXPECTED' | ${CHAINSAW_BIN} assert \
+            --resource /tmp/service-monitor-options.yaml --file - --no-color --timeout 5s
+          apiVersion: monitoring.coreos.com/v1
+          kind: ServiceMonitor
+          metadata:
+            namespace: nodewright
+          spec:
+            (length(endpoints)): 1
+            endpoints:
+            - interval: 30s
+              (length(relabelings)): 1
+              relabelings:
+              - action: keep
+                (sourceLabels == ['__meta_kubernetes_service_name']): true
+              (length(metricRelabelings)): 2
+              metricRelabelings:
+              - action: drop
+                (sourceLabels == ['__name__']): true
+                regex: go_.*
+              - action: labeldrop
+                regex: pod
+          EXPECTED
 
   ## ── Cleanup job scheduling parity ───────────────────────────────────
   ## These tests render a single Job template with -s (--show-only), then

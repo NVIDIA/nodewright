@@ -259,6 +259,12 @@ metrics:
     ## monitors by label. kube-prometheus-stack selects `release: <its release name>`
     ## by default.
     labels: {}
+    ## interval: how often to scrape, for example 30s. Empty uses Prometheus's own
+    ## default.
+    interval: ""
+    ## metricRelabelings: relabeling rules applied to the scraped metrics before they
+    ## are stored, for example to drop some of them.
+    metricRelabelings: []
 
 ## limitRange: is the limit range for the operator controller.
 ## This sets for all containers in the namespace.
