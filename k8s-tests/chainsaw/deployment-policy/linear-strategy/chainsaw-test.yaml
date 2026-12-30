@@ -142,11 +142,11 @@ spec:
             # Each pair is [completed, in progress] at the start of a batch.
             [[0,1], [1,2], [3,3], [6,2]] as $batches |
             foreach inputs as $event (0;
+              if $event.type == "ERROR" then error($event.object.message) else . end |
               $event.object.status as $s |
               $s.compartmentStatuses.production as $p |
               $batches[.][0] as $nextStart |
-              if $event.type == "ERROR" then error($event.object.message)
-              elif $p.inProgress > 4 then error("Exceeded four-node budget: \($p)")
+              if $p.inProgress > 4 then error("Exceeded four-node budget: \($p)")
               elif $nextStart != null and $p.completed < $nextStart
                 and $p.completed + $p.inProgress > $nextStart then
                 error("Started nodes before the batch completed: \($p)")

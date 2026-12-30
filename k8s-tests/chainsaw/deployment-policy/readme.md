@@ -46,6 +46,7 @@ make deployment-policy-tests
 # Run a specific test
 cd operator
 make run
+make build-cli
 make prepare-metrics-test-access
 
 cd ../k8s-tests/chainsaw/deployment-policy
