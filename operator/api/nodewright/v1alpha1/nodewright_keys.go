@@ -69,8 +69,8 @@ func DrainBlockedAnnotationKey(name string) string {
 
 // MaxNodeWrightNameLength returns the longest NodeWright name for which every
 // per-NodeWright key fits within Kubernetes' 63-character label/annotation key
-// name segment limit. The limit is derived from the key builders so that adding
-// a longer per-NodeWright Node key updates it automatically.
+// name segment limit. Every new per-NodeWright Node key builder must be added to
+// the list below, or the limit will not account for it.
 func MaxNodeWrightNameLength() int {
 	builders := []func(string) string{
 		NodeStateAnnotationKey,
