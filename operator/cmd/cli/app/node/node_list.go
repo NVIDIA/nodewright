@@ -121,35 +121,18 @@ func runNodeList(ctx context.Context, kubeClient *client.Client, opts *nodeListO
 		}
 
 		completeCount := 0
-		hasError := false
-		hasInProgress := false
 		var totalRestarts int32
 
 		for _, pkgStatus := range nodeState {
 			totalRestarts += pkgStatus.Restarts
-			switch pkgStatus.State {
-			case v1alpha1.StateComplete:
+			if pkgStatus.State == v1alpha1.StateComplete {
 				completeCount++
-			case v1alpha1.StateErroring:
-				hasError = true
-			case v1alpha1.StateInProgress:
-				hasInProgress = true
 			}
-		}
-
-		// Determine overall status
-		status := string(v1alpha1.StateUnknown)
-		if hasError {
-			status = string(v1alpha1.StateErroring)
-		} else if completeCount == len(nodeState) && len(nodeState) > 0 {
-			status = string(v1alpha1.StateComplete)
-		} else if hasInProgress || completeCount > 0 {
-			status = string(v1alpha1.StateInProgress)
 		}
 
 		entries = append(entries, nodeListEntry{
 			NodeName:         node.Name,
-			Status:           status,
+			Status:           nodeWrightStatus(node.Annotations, opts.skyhookName),
 			PackagesComplete: completeCount,
 			PackagesTotal:    len(nodeState),
 			Restarts:         totalRestarts,
@@ -192,7 +175,7 @@ func nodeListTableConfig() utils.TableConfig[nodeListEntry] {
 		Headers: []string{"NODE", "STATUS", "PACKAGES"}, //nolint:goconst
 		Extract: func(e nodeListEntry) []string {
 			status := e.Status
-			if e.Status == string(v1alpha1.StateErroring) {
+			if e.Status == string(v1alpha1.StatusErroring) {
 				status = strings.ToUpper(status)
 			}
 			return []string{e.NodeName, status, fmt.Sprintf("%d/%d", e.PackagesComplete, e.PackagesTotal)}
@@ -205,19 +188,18 @@ func nodeListTableConfig() utils.TableConfig[nodeListEntry] {
 }
 
 func formatNodeListSummary(entries []nodeListEntry) string {
-	totalNodes := len(entries)
-	completeNodes := 0
-	errorNodes := 0
+	counts := make(map[v1alpha1.Status]int)
 	for _, e := range entries {
-		switch e.Status {
-		case string(v1alpha1.StateComplete):
-			completeNodes++
-		case string(v1alpha1.StateErroring):
-			errorNodes++
+		counts[v1alpha1.Status(e.Status)]++
+	}
+	var parts []string
+	for _, status := range v1alpha1.Statuses {
+		if n := counts[status]; n > 0 {
+			label := strings.ReplaceAll(string(status), "_", " ")
+			parts = append(parts, fmt.Sprintf("%d %s", n, label))
 		}
 	}
-	return fmt.Sprintf("Summary: %d nodes (%d complete, %d erroring, %d in progress)",
-		totalNodes, completeNodes, errorNodes, totalNodes-completeNodes-errorNodes)
+	return fmt.Sprintf("Summary: %d nodes (%s)", len(entries), strings.Join(parts, ", "))
 }
 
 func outputNodeListTableOrWide(out io.Writer, skyhookName string, entries []nodeListEntry, wide bool) error {
