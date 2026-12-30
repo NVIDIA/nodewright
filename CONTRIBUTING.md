@@ -137,7 +137,7 @@ Reference the issue in your PR description (`closes #<issue>`) so it closes on m
 
 ### Running the CI checks locally
 
-**Use the Makefile.** CI does: the operator workflow runs `make $MAKE_TARGETS` from `operator/`, and its unit lane is literally `vet lint unit-tests`. Running `make vet lint unit-tests` on your machine runs the gate, not an approximation of it. Run all three: `make unit-tests` on its own does not lint, and only `make test` (the heavy full suite) pulls in `fmt vet lint` for you. If your change touches no code, none of this applies; say so in the pull request and move on.
+**Use the Makefile.** CI does: the operator workflow runs `make $MAKE_TARGETS` from `operator/`, and its unit lane is literally `vet lint unit-tests`. Running `make vet lint unit-tests` on your machine runs the gate, not an approximation of it. Run all three: `make unit-tests` on its own does not lint, and only `make test` (the heavy full suite) pulls in `fmt vet lint` for you. If your change touches only docs, `make docs-check` from the root is all you need.
 
 The targets also do a lot of work you would otherwise have to remember: they pass `-mod=vendor`, apply license headers, sequence CRD, deepcopy and mock generation, and install the tooling they need (envtest, ginkgo, golangci-lint) into `operator/bin/`, so a missing tool is never a reason to skip a suite. Raw `go test`, `go build` and `golangci-lint run` skip some of that, which is how you end up debugging a failure that has nothing to do with your change. `make help` lists what is available.
 
@@ -163,6 +163,9 @@ make fmt                 # gofmt + license headers
 
 # Repo-wide (from the root)
 make license-header-check   # the same gate CI runs
+make fern                   # the Fern CLI at the version CI uses, in bin/fern
+make docs-check             # the docs site builds from your working copy, as CI checks
+make docs-preview           # the same site, on localhost
 ```
 
 `make unit-tests` and `make lint` need nothing beyond Go and the Makefile. The e2e suites are the exception, and they need two things you install yourself: a working `kind` (pinned in [`operator/versions.yaml`](operator/versions.yaml)) and a running container runtime. `DOCKER_CMD` defaults to `docker`; pass `DOCKER_CMD=podman` if that is what you run. The Makefile downloads ctlptl and chainsaw, but not those.

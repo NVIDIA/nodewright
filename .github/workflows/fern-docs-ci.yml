@@ -23,6 +23,8 @@ on:
       - 'docs/**'
       - 'fern/**'
       - '.github/workflows/fern-docs-ci.yml'
+      - 'Makefile'
+      - 'scripts/docs-site.sh'
       - 'scripts/hydrate-fern-versions.sh'
   workflow_dispatch: {}
   ## --- OPTION: NVIDIA copy-PR-bot trigger ---
@@ -112,7 +114,9 @@ jobs:
           node-version: '20'
 
       - name: Install Fern CLI
-        run: npm install -g fern-api@$(jq -r .version fern/fern.config.json)
+        run: |
+          make fern
+          echo "$PWD/bin" >> "$GITHUB_PATH"
 
       - name: Check MDX safety
         run: |
@@ -122,6 +126,11 @@ jobs:
             echo "$BAD"
             exit 1
           fi
+
+      # The checks after this one cover the frozen pages of released versions,
+      # which is all fern/docs.yml registers. This one covers docs/ itself.
+      - name: Check the working copy of docs/
+        run: make docs-check
 
       # Deliberately after the grep above: that scans live docs/ only. Frozen
       # content is extracted from released tags and cannot be edited, so a hit
