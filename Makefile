@@ -117,6 +117,26 @@ license-header-check: ## Check license headers for all code.
 
 ##@ Docs
 
+# The version is pinned in fern/fern.config.json, which CI installs from too. It
+# is part of the install path, so a bump installs the new one.
+FERN_VERSION := $(shell sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' fern/fern.config.json)
+FERN_INSTALL := fern-cli-$(FERN_VERSION)
+
+.PHONY: fern
+fern: ## Download the Fern CLI to bin/ if necessary (requires Node.js).
+	@command -v npm >/dev/null || { echo "ERROR: Node.js is required: https://nodejs.org"; exit 1; }
+	@test -x bin/$(FERN_INSTALL)/node_modules/.bin/fern || \
+		npm install --no-audit --no-fund --prefix "bin/$(FERN_INSTALL)" "fern-api@$(FERN_VERSION)"
+	@ln -sfn "$(FERN_INSTALL)/node_modules/.bin/fern" bin/fern
+
+.PHONY: docs-preview
+docs-preview: fern ## Preview the docs site on localhost from the working copy of docs/.
+	@bash scripts/docs-site.sh preview
+
+.PHONY: docs-check
+docs-check: fern ## Check that the docs site builds from the working copy of docs/.
+	@bash scripts/docs-site.sh check
+
 .PHONY: diagrams
 diagrams: ## Regenerate the architecture diagram PNGs from docs/architecture/images/src.
 	@bash docs/architecture/images/src/generate.sh

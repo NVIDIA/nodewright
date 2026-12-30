@@ -61,6 +61,15 @@
       ],
       datasourceTemplate: "docker",
     },
+    {
+      // The Fern CLI that builds and publishes the docs site, in CI and for
+      // `make fern`.
+      customType: "regex",
+      managerFilePatterns: ["/^fern/fern\\.config\\.json$/"],
+      matchStrings: ["\"version\": \"(?<currentValue>[^\"]+)\""],
+      depNameTemplate: "fern-api",
+      datasourceTemplate: "npm",
+    },
   ],
 
   packageRules: [
@@ -165,6 +174,15 @@
       matchManagers: ["custom.regex"],
       matchFileNames: ["chart/values.yaml"],
       addLabels: ["component/chart"],
+    },
+    {
+      // Fern releases more than once a day, so propose one bump a week. Must
+      // stay after the "build tools" rule, which matches every custom.regex
+      // dependency.
+      groupName: "Fern CLI",
+      matchManagers: ["custom.regex"],
+      matchFileNames: ["fern/fern.config.json"],
+      schedule: ["* * * * 1"],
     },
     {
       groupName: "kubernetes",
