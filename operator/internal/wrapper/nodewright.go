@@ -47,6 +47,10 @@ type Skyhook struct {
 	// VersionChangeResetPending orders the batch reset before node upgrade writes in this pass.
 	// It is cleared only after the status patch succeeds; it is not cached across reconciles.
 	VersionChangeResetPending bool
+
+	// ConfigUpdatePending holds Ready false across status writes in this reconcile,
+	// before the config reset is reflected in node state.
+	ConfigUpdatePending bool
 }
 
 func (s *Skyhook) ResourceID() string {
