@@ -123,12 +123,13 @@ var _ = Describe("Node Status Command", func() {
 			Expect(outputStr).To(ContainSubstring("img:1.0"))
 		})
 
-		It("should show restarts count", func() {
+		It("shows the retrying package's state and restarts alongside both node statuses", func() {
 			summaries := []nodeSkyhookSummary{
 				{
 					NodeName:    "node1",
 					SkyhookName: "skyhook1",
-					Status:      "erroring",
+					Status:      "in_progress",
+					NodeStatus:  "blocked",
 					Packages: []nodeSkyhookPkgStatus{
 						{Name: "pkg1", Version: "1.0", Stage: "apply", State: "erroring", Restarts: 5, Image: "img:1.0"},
 					},
@@ -140,7 +141,8 @@ var _ = Describe("Node Status Command", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			outputStr := output.String()
-			Expect(outputStr).To(ContainSubstring("5"))
+			Expect(outputStr).To(MatchRegexp(`(?m)\sSTATUS\s*$`))
+			Expect(outputStr).To(MatchRegexp(`apply\s+erroring\s+5\s+.*blocked\s+in_progress`))
 		})
 
 		It("should show the node-level signals and when the node was bootstrapped", func() {
@@ -211,6 +213,7 @@ var _ = Describe("Node Status Command", func() {
 					Name: "worker-1",
 					Annotations: map[string]string{
 						nodeStateAnnotationPrefix + "my-skyhook": string(nodeStateJSON),
+						statusAnnotationPrefix + "my-skyhook":    "complete",
 					},
 				},
 			}
@@ -315,6 +318,44 @@ var _ = Describe("Node Status Command", func() {
 			Expect(result).To(HaveLen(1))
 		})
 
+		DescribeTable("reports the operator's status for the selected NodeWright",
+			func(status, want string) {
+				annotations := map[string]string{
+					nodeStateAnnotationPrefix + "my-skyhook": `{"pkg1|1.0":{"name":"pkg1","version":"1.0","stage":"apply","state":"erroring","restarts":2}}`,
+				}
+				if status != "" {
+					annotations[statusAnnotationPrefix+"my-skyhook"] = status
+				}
+				node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+					Name:        "worker-1",
+					Annotations: annotations,
+					Labels: map[string]string{
+						statusLabelPrefix + "my-skyhook": "erroring",
+						v1alpha1.NodeStatusLabel:         "erroring",
+						v1alpha1.BootstrappedLabel:       "true",
+					},
+				}}
+				_, err := mockKube.CoreV1().Nodes().Create(gocontext.Background(), node, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+
+				cliCtx.GlobalFlags.OutputFormat = utils.OutputFormatJSON
+				Expect(runNodeStatus(gocontext.Background(), kubeClient, []string{"worker-1"}, &nodeStatusOptions{}, cliCtx)).To(Succeed())
+
+				var result []nodeSkyhookSummary
+				Expect(json.Unmarshal(output.Bytes(), &result)).To(Succeed())
+				Expect(result).To(HaveLen(1))
+				Expect(result[0].Status).To(Equal(want))
+				Expect(result[0].NodeStatus).To(Equal("erroring"))
+				Expect(result[0].Bootstrapped).To(Equal("true"))
+				Expect(result[0].Packages).To(Equal([]nodeSkyhookPkgStatus{
+					{Name: "pkg1", Version: "1.0", Stage: "apply", State: "erroring", Restarts: 2},
+				}))
+			},
+			Entry("while a package is retrying", "in_progress", "in_progress"),
+			Entry("while the node is blocked", "blocked", "blocked"),
+			Entry("when only the status label remains", "", "unknown"),
+		)
+
 		It("should calculate status correctly", func() {
 			// Test complete status
 			completeState := v1alpha1.NodeState{
@@ -344,6 +385,9 @@ var _ = Describe("Node Status Command", func() {
 						nodeStateAnnotationPrefix + "complete-skyhook":   string(completeJSON),
 						nodeStateAnnotationPrefix + "error-skyhook":      string(errorJSON),
 						nodeStateAnnotationPrefix + "inprogress-skyhook": string(inProgressJSON),
+						statusAnnotationPrefix + "complete-skyhook":      "complete",
+						statusAnnotationPrefix + "error-skyhook":         "erroring",
+						statusAnnotationPrefix + "inprogress-skyhook":    "in_progress",
 					},
 				},
 			}

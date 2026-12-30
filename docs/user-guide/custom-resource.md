@@ -663,7 +663,10 @@ again after `config`.
 
 While the change is held, the CR shows the new `configMap` but the package's
 ConfigMap, `<nodewright>-<package>-<version>` in the operator namespace, still
-holds the old data, and nothing on the CR's `status` says so. The operator checks
+holds the old data. The [Ready condition](../architecture/operator-status.md#ready-condition)
+stays `False` for the new generation while the change is held, even if the
+nodes completed the previous configuration. A package with `uninstall.apply: true`
+that is absent from every node no longer affects readiness. The operator checks
 again on each reconcile, at most 30 seconds apart, so the change lands on the
 first pass after the gate opens. A package pod reads its config files when it
 starts, because each key is mounted with `subPath`, so even a ConfigMap update
