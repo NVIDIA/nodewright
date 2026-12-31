@@ -46,7 +46,9 @@ it needs **full history with tags** (`fetch-depth: 0`, `fetch-tags: true`, alrea
 for the whole `tests` job) and fails early with an explicit message rather than a bare
 git error when the tag is missing. `helm-upgrade-rollback-test` pulls the published
 chart from the registry instead, and only reads git tags when asked to resolve the
-newest release rather than a pinned one.
+newest release rather than a pinned one. `helm-upgrade-live-objects-test` asks for exactly
+that: it upgrades from the newest final release with packages running, so `helm-tests`
+needs the tags too.
 
 ### `operator-agent`
 

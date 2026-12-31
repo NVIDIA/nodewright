@@ -1,0 +1,274 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: helm-upgrade-live-objects
+spec:
+  ## Installs a published chart and upgrades over it, so it owns the cluster for its duration.
+  concurrent: false
+  timeouts:
+    assert: 240s
+    exec: 360s
+  catch:
+  - get:
+      apiVersion: nodewright.nvidia.com/v1alpha1
+      kind: NodeWright
+      format: yaml
+  - script:
+      content: |
+        kubectl get nodes -l nodewright.nvidia.com/upgrade-test -o yaml
+        kubectl get jobs,pods -n nodewright -o wide
+        kubectl get jobs -n nodewright -o yaml
+  - podLogs:
+      namespace: nodewright
+      selector: control-plane=controller-manager
+      container: manager
+      tail: 200
+  steps:
+  - name: 01-install-the-latest-release
+    try:
+    - script:
+        content: |
+          ## No version, so this resolves the newest final release.
+          ../install-previous-chart.sh
+    ## A step's cleanup runs when the test ends, even after a later step fails.
+    cleanup:
+    - script:
+        content: |
+          ./cleanup.sh
+
+  - name: 02-create-objects-under-the-old-operator
+    try:
+    ## One node each, so no NodeWright waits on, or changes the node status of, another.
+    - script:
+        content: |
+          set -e
+          kubectl label node kind-worker nodewright.nvidia.com/upgrade-test=in-flight --overwrite
+          kubectl label node kind-worker2 nodewright.nvidia.com/upgrade-test=complete --overwrite
+          kubectl label node kind-control-plane nodewright.nvidia.com/upgrade-test=cyclic --overwrite
+    ## The webhook Service can refuse connections for a moment after helm reports the operator
+    ## ready (#555), and a create does not retry that. A server-side dry run goes through admission.
+    - script:
+        content: |
+          for _ in $(seq 1 30); do
+            if out=$(kubectl create --dry-run=server -f nodewright-complete.yaml 2>&1); then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "admission never worked; last output: $out"
+          exit 1
+    - create:
+        file: nodewright-complete.yaml
+    - create:
+        file: nodewright-in-flight.yaml
+    - script:
+        content: |
+          ./create-cyclic.sh
+    - assert:
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-complete
+          status:
+            status: complete
+    ## Work runs in init containers, so the Job is mid-stage once the apply one is running. A
+    ## script rather than an assert, because a status expression has nothing to evaluate until
+    ## the pod exists.
+    - script:
+        content: |
+          for _ in $(seq 1 80); do
+            started=$(kubectl get pods -n nodewright \
+              -l nodewright.nvidia.com/name=upgrade-in-flight,nodewright.nvidia.com/stage=apply \
+              -o jsonpath='{.items[*].status.initContainerStatuses[?(@.name=="running-apply")].state.running.startedAt}')
+            if [ -n "$started" ]; then
+              echo "the apply stage is running since $started"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the apply stage never started"
+          exit 1
+    ## Kept in the test's own namespace because chainsaw outputs do not outlive their step.
+    - script:
+        content: |
+          set -e
+          job_uids() {
+            kubectl get jobs -n nodewright -l "nodewright.nvidia.com/name=$1" \
+              -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort
+          }
+          complete=$(job_uids upgrade-complete)
+          in_flight=$(job_uids upgrade-in-flight)
+          if [ -z "$complete" ] || [ "$(echo "$in_flight" | grep -c .)" != 1 ]; then
+            echo "expected finished Jobs for upgrade-complete and one for upgrade-in-flight, got:"
+            echo "complete: $complete"
+            echo "in flight: $in_flight"
+            exit 1
+          fi
+          kubectl create configmap before-upgrade -n "$NAMESPACE" \
+            --from-literal=complete="$complete" --from-literal=in-flight="$in_flight"
+
+  - name: 03-upgrade-to-the-branch-chart
+    try:
+    - script:
+        content: |
+          set -e
+          old=$(kubectl get pods -n nodewright -l control-plane=controller-manager -o name)
+          ../install-helm-chart.sh nodewright
+          kubectl rollout status deployment/nodewright-controller-manager -n nodewright --timeout=240s
+          ## The old operator keeps reconciling until its pod is gone, and every check below is
+          ## about what the new one does.
+          kubectl wait --for=delete $old -n nodewright --timeout=120s
+    - script:
+        content: |
+          set -e
+          manifest=$(helm get manifest nodewright -n nodewright)
+          if echo "$manifest" | grep '^kind: ValidatingAdmissionPolicy'; then
+            echo "a plain upgrade rendered the opt-in package policy"
+            exit 1
+          fi
+
+  - name: 04-state-is-right-after-the-upgrade
+    try:
+    - assert: &complete-node
+        resource:
+          apiVersion: v1
+          kind: Node
+          metadata:
+            name: kind-worker2
+            labels:
+              nodewright.nvidia.com/status: complete
+              nodewright.nvidia.com/bootstrapped: "true"
+            (annotations."nodewright.nvidia.com/bootstrappedAt" != null): true
+    - assert: &cyclic-condition
+        resource:
+          apiVersion: nodewright.nvidia.com/v1alpha1
+          kind: NodeWright
+          metadata:
+            name: upgrade-cyclic
+          status:
+            (conditions[?type == 'DependencyGraphInvalid']):
+            - status: "True"
+              reason: InvalidDependencies
+
+  ## The latest release may already have written everything step 04 checks. Clearing it leaves
+  ## the objects as a release without these features would have, and shows that the new operator
+  ## works the state out for itself. It also means the new operator has completed a full pass
+  ## over every object before the steps below look at what it did to them.
+  - name: 05-the-new-operator-restores-cleared-state
+    try:
+    - script:
+        content: |
+          set -e
+          kubectl patch nodewright upgrade-cyclic --subresource=status --type=merge \
+            -p '{"status":{"conditions":[]}}'
+          kubectl patch node kind-worker2 --type=merge -p '{"metadata":{
+            "labels":{"nodewright.nvidia.com/status":null,"nodewright.nvidia.com/bootstrapped":null},
+            "annotations":{"nodewright.nvidia.com/bootstrappedAt":null}}}'
+    - assert: *complete-node
+    - assert: *cyclic-condition
+
+  - name: 06-the-running-job-survives-and-completes
+    try:
+    - script:
+        content: kubectl get configmap before-upgrade -n "$NAMESPACE" -o jsonpath='{.data.in-flight}'
+        outputs:
+        - name: inFlightUID
+          value: ($stdout)
+    - assert:
+        timeout: 10s
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            namespace: nodewright
+            uid: ($inFlightUID)
+            labels:
+              nodewright.nvidia.com/name: upgrade-in-flight
+              nodewright.nvidia.com/stage: apply
+          status:
+            active: 1
+            (failed || `0`): 0
+    - script:
+        content: |
+          ./release-in-flight.sh
+    - assert:
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            namespace: nodewright
+            uid: ($inFlightUID)
+            labels:
+              nodewright.nvidia.com/name: upgrade-in-flight
+              nodewright.nvidia.com/stage: apply
+          status:
+            succeeded: 1
+            (failed || `0`): 0
+    ## The next stage is the first Job the new operator builds.
+    - assert:
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            namespace: nodewright
+            labels:
+              nodewright.nvidia.com/name: upgrade-in-flight
+              nodewright.nvidia.com/stage: config
+          spec:
+            template:
+              spec:
+                containers:
+                - name: done
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    capabilities:
+                      drop:
+                      - ALL
+                    readOnlyRootFilesystem: true
+                    runAsNonRoot: true
+                    seccompProfile:
+                      type: RuntimeDefault
+          status:
+            succeeded: 1
+
+  ## Last, so the new operator has had the whole test to get these wrong.
+  - name: 07-nothing-else-ran
+    try:
+    - script:
+        content: |
+          set -e
+          before=$(kubectl get configmap before-upgrade -n "$NAMESPACE" -o jsonpath='{.data.complete}')
+          after=$(kubectl get jobs -n nodewright -l nodewright.nvidia.com/name=upgrade-complete \
+            -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort)
+          if [ "$before" != "$after" ]; then
+            echo "the completed package's Jobs changed across the upgrade"
+            echo "before: $before"
+            echo "after: $after"
+            exit 1
+          fi
+    - error:
+        timeout: 10s
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            namespace: nodewright
+            labels:
+              nodewright.nvidia.com/name: upgrade-cyclic
