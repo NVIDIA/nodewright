@@ -17,7 +17,7 @@ github.com/beorn7/perks/quantile
 # github.com/blang/semver/v4 v4.0.0
 ## explicit; go 1.14
 github.com/blang/semver/v4
-# github.com/cenkalti/backoff/v7 v7.1.4
+# github.com/cenkalti/backoff/v7 v7.1.5
 ## explicit; go 1.23
 github.com/cenkalti/backoff/v7
 # github.com/cespare/xxhash/v2 v2.3.0
@@ -98,7 +98,7 @@ github.com/go-openapi/go-yaml/parser/internal/group
 github.com/go-openapi/go-yaml/parser/internal/key
 github.com/go-openapi/go-yaml/parser/internal/probe
 github.com/go-openapi/go-yaml/token
-# github.com/go-openapi/jsonpointer v1.0.4
+# github.com/go-openapi/jsonpointer v1.0.5
 ## explicit; go 1.26.0
 github.com/go-openapi/jsonpointer
 github.com/go-openapi/jsonpointer/jsonname
