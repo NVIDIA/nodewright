@@ -114,8 +114,9 @@ events expire (after one hour by default), so an empty list does not mean that n
 kubectl get events -A --field-selector reason=NameTooLong
 ```
 
-To move one, create a `NodeWright` with a shorter name and the same spec yourself, then delete the `Skyhook`.
-Nothing but the spec carries over:
+To move one, create a `NodeWright` with a shorter name and the same spec yourself. Keep the `Skyhook` until the
+`NodeWright` is `complete` and you no longer need to [roll back](#rollback-window-legacy_cleanup_delay), then
+delete it. Nothing but the spec carries over:
 
 - **Packages and their interrupts run again, reboots included.** Node state is stored under the name, and
   the record of completed interrupts under the UID, so nodes can be cordoned, drained and rebooted again.
@@ -528,8 +529,8 @@ removal release:
 **Will my nodes reboot during the upgrade?** No (unless a package interrupt was mid-flight, and even then
 the agent skips an already-completed interrupt). Per-node state is migrated and legacy workloads are
 cleaned up, so packages are not re-run; still upgrade against idle, `complete` Skyhooks as required by the
-prerequisite above. A `Skyhook` with a [name over 50 characters](#names-over-50-characters) is not migrated,
-and the `NodeWright` you create for it does run its interrupts again.
+prerequisite above. A `Skyhook` with a [name over 50 characters](#names-over-50-characters) and no `NodeWright`
+yet is not migrated, and the `NodeWright` you create for it does run its interrupts again.
 
 **Does the operator write to my `Skyhook` objects?** Only one annotation. Once the `NodeWright` exists,
 the mirror adds `nodewright.nvidia.com/migrated-to` (see [Migration is one-time](#migration-is-one-time))
