@@ -47,6 +47,7 @@ spec:
           set -eu
           nodes=$(kubectl get nodes -l nodewright.nvidia.com/test-node=skyhooke2e -o jsonpath='{.items[*].metadata.name}')
           ../nodewright-cli node reset $nodes --nodewright cli-interrupt-pending-test --confirm
+          kubectl delete nodewright cli-interrupt-pending-test --ignore-not-found
 
   - name: setup-nodewright
     try:
