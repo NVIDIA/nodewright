@@ -15,6 +15,7 @@ ADRs live in this directory, numbered: `NNN-short-slug.md`, titled `# ADR-NNN: T
 | [ADR-005](005-agent-owned-package-lifecycle.md)         | The agent owns the package lifecycle on a machine | Proposed |
 | [ADR-006](006-package-contract-v1.md)                   | The package contract for v1 | Proposed |
 | [ADR-007](007-needs-interrupt-before-cordon.md)         | Ask whether a node needs the interrupt before cordoning it | Proposed |
+| [ADR-010](010-drain-interrupt-type.md)                  | `drain` replaces the `noop` interrupt type | Proposed |
 
 An ADR pull request adds its row, and a pull request that changes an ADR's status updates it.
 
@@ -66,6 +67,8 @@ Current behavior is documented in `docs/architecture/`, `docs/user-guide/` and `
 
 Keep it short: an ADR records the decision, not the design. State each decision in a sentence or two. Flag and field tables, file formats, step-by-step behavior and test plans belong in the implementing pull request and the component's docs; keep in the ADR only the detail that is itself decided and hard to reverse.
 
+Small, targeted examples are welcome. A few lines of YAML, a command and its output, or a before and after often explain a decision faster than a paragraph does. Show only the fields the decision is about, and say so when names are not settled: an example illustrates the decision, it does not specify the format.
+
 Start from this outline. Drop a section that has nothing to say rather than filling it, and add a section when the decision needs one (Migration, Phases).
 
 ```markdown
@@ -85,7 +88,7 @@ The facts that force a decision: current behavior on `main`, the problem, and wh
 
 ## Decision
 
-What NodeWright will do, as a short list of decisions, each precise enough to review an implementation against.
+What NodeWright will do, as a short list of decisions, each precise enough to review an implementation against. Add a small example where it makes a decision clearer.
 
 ## Non-goals
 
