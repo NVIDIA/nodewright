@@ -47,5 +47,3 @@ No uninstall is required — that's the point of the dedicated condition.
 - `NewSkyhookNodeOnly` tolerates malformed state annotations — reconcile
   proceeds far enough to surface the problem instead of dead-looping
 - `UpdateNodeStateMalformedCondition` lists up to five affected nodes in full
-- Full node names: node names longer than 10 characters appear in full,
-  without truncation
