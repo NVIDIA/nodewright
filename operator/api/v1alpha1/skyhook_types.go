@@ -793,6 +793,9 @@ type PackageStatus struct {
 	// Restarts are the number of times a package restarted
 	Restarts int32 `json:"restarts,omitempty"`
 
+	// Unused: nothing writes this legacy status any more. These types are frozen, so
+	// don't add new nodewright.nvidia.com fields here.
+
 	// InterruptPending mirrors the nodewright.nvidia.com field of the same name.
 	//+optional
 	InterruptPending bool `json:"interruptPending,omitempty"`

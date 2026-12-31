@@ -73,7 +73,7 @@ The CLI requires **operator version v0.8.0 or later** for full functionality of 
 | `node reset` | ✅ Full | ✅ Full |
 | `node ignore/unignore` | ✅ Full | ✅ Full |
 | `package status` | ✅ Full | ✅ Full |
-| `package rerun` | ✅ Full | ✅ Full |
+| `package rerun` | ✅ Full | ✅ Full (see note on an owed `post-interrupt`) |
 | `package logs` | ✅ Full | ✅ Full |
 | `reset` | ✅ Full | ✅ Full |
 | `reset --package` | ✅ Full (v0.7.5+) | ✅ Full |
@@ -94,6 +94,25 @@ The CLI requires **operator version v0.8.0 or later** for full functionality of 
 > `spec.pause`.) `disable` never stops in-flight work on any version. See
 > [Emergency Stop](#emergency-stop) for the full semantics and for what `resume`
 > re-runs.
+>
+> **Note on an owed `post-interrupt`:** on a node whose interrupt has completed
+> but whose `post-interrupt` has not, `package rerun --stage config` and
+> `update-state … config` with any state but `complete` record that
+> `post-interrupt` is still owed, and it runs after `config`. If no `configMap`
+> change is recorded for the package, the operator starts its own `interrupt`
+> again first. The agent skips an interrupt it already completed for the current
+> spec, so the node reboots again only if the NodeWright's spec was edited since.
+>
+> Operators before v0.23.0 ignore that record: there, if an earlier `configMap`
+> change is recorded for the package and matches no `configInterrupts` entry, the
+> package completes at `config` without it. The CLI warns when it finds such an
+> operator or cannot tell the version. On those operators, use `package rerun`
+> without `--stage` instead, which runs the package from the start and starts its
+> interrupt again in the same way.
+>
+> A CLI released before this record existed drops it when it rewrites a node's
+> state (`package rerun`, `update-state`, `reset --package`), so upgrade the CLI
+> together with the operator.
 >
 > **Note on `update-state` and `reset --package`:** These commands edit the
 > `nodewright.nvidia.com/nodeState_<nodewright>` annotation in-place. The
@@ -335,10 +354,10 @@ kubectl nodewright update-state <skyhook-name> <package> <version> <stage> <stat
 
 ```bash
 # Mark pkg1@1.0 as complete on every node that already tracks this Skyhook
-kubectl nodewright update-state gpu-init pkg1 1.0 config complete --confirm
+kubectl nodewright update-state gpu-init pkg1 1.0 post-interrupt complete --confirm
 
 # Same, but only on one node
-kubectl nodewright update-state gpu-init pkg1 1.0 config complete --node worker-1 --confirm
+kubectl nodewright update-state gpu-init pkg1 1.0 post-interrupt complete --node worker-1 --confirm
 
 # Narrow to a label-selected set of nodes
 kubectl nodewright update-state gpu-init pkg1 1.0 interrupt in_progress -l role=gpu --confirm
@@ -378,6 +397,18 @@ with an error.
 If a targeted node already has an entry for `<package>@<version>`, `--add`
 warns and skips that node (use `update-state` without `--add` if you intend
 to overwrite the existing entry).
+
+#### Marking a package done
+
+`update-state … post-interrupt complete` marks the package done on the node,
+whether or not it declares an `interrupt`.
+
+`update-state … config complete` finishes only a package with no interrupt left
+to run. If the package declares an `interrupt` and no `configMap` change is
+recorded for it, the operator goes on to start that interrupt, which can reboot
+the node again.
+It also drops a `post-interrupt` left over from an earlier interrupt. Any other
+state at `config` keeps it owed, and `post-interrupt` runs after `config`.
 
 ### Migrating manifests to NodeWright
 
@@ -685,7 +716,7 @@ kubectl nodewright pause my-skyhook --confirm
 
 # 2. Mark the wedged package as complete (or set whatever stage/state
 #    you need to unblock the rollout)
-kubectl nodewright update-state my-skyhook my-package 1.0 config complete \
+kubectl nodewright update-state my-skyhook my-package 1.0 post-interrupt complete \
     --node worker-1 --confirm
 
 # 3. Resume processing

@@ -224,6 +224,22 @@ var _ = Describe("UpdateState Command", func() {
 			Expect(out.String()).To(ContainSubstring(`pkg1 at version "9.9"`))
 		})
 
+		DescribeTable("warns about an operator that may ignore the owed post-interrupt",
+			func(state string, warns bool) {
+				setupSkyhookCR(map[string]string{"pkg1": "1.0"})
+				addNodeWithState("n1", v1alpha1.NodeState{"pkg1|1.0": {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StagePostInterrupt, State: v1alpha1.StateErroring}})
+				opts := &updateStateOptions{confirm: true}
+				Expect(runUpdateState(gocontext.Background(), cmd, kubeClient, []string{"demo", "pkg1", "1.0", "config", state}, opts, cliCtx)).To(Succeed())
+				if warns {
+					Expect(out.String()).To(ContainSubstring("post-interrupt is still owed"))
+				} else {
+					Expect(out.String()).NotTo(ContainSubstring("post-interrupt is still owed"))
+				}
+			},
+			Entry("kept owed", "in_progress", true),
+			Entry("dropped by config complete", "complete", false),
+		)
+
 		It("dry-run short-circuits when zero targets", func() {
 			setupSkyhookCR(map[string]string{"pkg1": "1.0"})
 			cliCtx.GlobalFlags.DryRun = true
@@ -372,6 +388,37 @@ var _ = Describe("UpdateState Command", func() {
 			Expect(pendingAt(reboot, true, v1alpha1.StageInterrupt, v1alpha1.StateComplete)).To(BeFalse())
 			Expect(pendingAt(reboot, true, v1alpha1.StageConfig, v1alpha1.StateInProgress)).To(BeTrue())
 			Expect(pendingAt(reboot, false, v1alpha1.StageConfig, v1alpha1.StateInProgress)).To(BeFalse())
+		})
+
+		It("finishes a package that declares an interrupt at post-interrupt complete, not at config complete", func() {
+			reboot := pkgWith(&v1alpha1.Interrupt{Type: v1alpha1.REBOOT})
+			stateAfter := func(stage v1alpha1.Stage) v1alpha1.NodeState {
+				states := map[string]v1alpha1.NodeState{"n1": {"pkg1|1.0": {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StagePostInterrupt, State: v1alpha1.StateErroring}}}
+				target, ok := buildUpdateStateTarget(&cobra.Command{}, "n1", states, reboot, stage, v1alpha1.StateComplete, false)
+				Expect(ok).To(BeTrue())
+				var ns v1alpha1.NodeState
+				Expect(json.Unmarshal([]byte(target.nextRaw), &ns)).To(Succeed())
+				return ns
+			}
+			atConfig := stateAfter(v1alpha1.StageConfig)
+			Expect(atConfig.IsPackageComplete(reboot, nil, nil)).To(BeFalse())
+			Expect(*atConfig.NextStage(&reboot, nil, nil)).To(Equal(v1alpha1.StageInterrupt))
+
+			atPostInterrupt := stateAfter(v1alpha1.StagePostInterrupt)
+			Expect(atPostInterrupt.IsPackageComplete(reboot, nil, nil)).To(BeTrue())
+		})
+
+		It("keeps post-interrupt owed at config until the administrator marks config complete", func() {
+			owed := func(state v1alpha1.State) bool {
+				states := map[string]v1alpha1.NodeState{"n1": {"pkg1|1.0": {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StagePostInterrupt, State: v1alpha1.StateErroring}}}
+				target, ok := buildUpdateStateTarget(&cobra.Command{}, "n1", states, pkgWith(nil), v1alpha1.StageConfig, state, false)
+				Expect(ok).To(BeTrue())
+				var ns v1alpha1.NodeState
+				Expect(json.Unmarshal([]byte(target.nextRaw), &ns)).To(Succeed())
+				return ns["pkg1|1.0"].PostInterruptPending
+			}
+			Expect(owed(v1alpha1.StateInProgress)).To(BeTrue())
+			Expect(owed(v1alpha1.StateComplete)).To(BeFalse())
 		})
 
 		It("sets the flag on an unfinished interrupt only for a package that declares one", func() {

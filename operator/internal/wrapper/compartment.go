@@ -187,8 +187,9 @@ func HoldsBatchSlot(node SkyhookNode) bool {
 }
 
 // HasWorkInFlight reports whether the NodeWright holds unsettled work on the node: a Job still
-// running, a stage erroring or between stages, an interrupt still owed, or its own cordon. Only the
-// current version of each package in the spec counts; older versions and removed packages are history.
+// running, a stage erroring or between stages, an interrupt or post-interrupt still owed, or its own
+// cordon. Only the current version of each package in the spec counts; older versions and removed
+// packages are history.
 func HasWorkInFlight(node SkyhookNode, jobRunning bool) bool {
 	skyhook := node.GetSkyhook()
 	if skyhook == nil || skyhook.NodeWright == nil {
@@ -208,7 +209,7 @@ func HasWorkInFlight(node SkyhookNode, jobRunning bool) bool {
 		switch {
 		case !found:
 			continue
-		case status.InterruptPending:
+		case status.InterruptPending || status.PostInterruptPending:
 			return true
 		case status.State == v1alpha1.StateInProgress:
 			// Upgrades, uninstalls and config changes mark this on every node before any is picked,

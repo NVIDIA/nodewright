@@ -116,6 +116,25 @@ var _ = Describe("CLI Utility Functions", func() {
 
 	})
 
+	DescribeTable("WarnPostInterruptIgnored",
+		func(operatorVersion, warning string) {
+			cmd := &cobra.Command{}
+			stderr := &bytes.Buffer{}
+			cmd.SetErr(stderr)
+			nodeWright := &v1alpha1.NodeWright{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{VersionAnnotation: operatorVersion}}}
+			WarnPostInterruptIgnored(context.Background(), cmd, fake.NewClientset(), DefaultNamespace, nodeWright)
+			if warning == "" {
+				Expect(stderr.String()).To(BeEmpty())
+			} else {
+				Expect(stderr.String()).To(ContainSubstring(warning))
+			}
+		},
+		Entry("operator that ignores the flag", "v0.22.0", "operators before v0.23.0 ignore that (operator version: v0.22.0)"),
+		Entry("unknown version", "dev", "operator version: unknown"),
+		Entry("release candidate of the first operator that honors it", "v0.23.0-rc.1", ""),
+		Entry("first operator that honors it", "v0.23.0", ""),
+	)
+
 	Describe("CompareVersions", func() {
 		It("should return -1 when v1 < v2", func() {
 			Expect(CompareVersions("v0.7.6", "v0.8.0")).To(Equal(-1))

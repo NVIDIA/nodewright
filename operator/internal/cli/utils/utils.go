@@ -360,6 +360,9 @@ const (
 	// uninstall-interrupt were added in v0.16.0). Users targeting an older
 	// operator must pick stage / state values that operator recognises.
 	MinNodeStateSupportVersion = "v0.7.5"
+	// MinPostInterruptPendingVersion is the first operator version that honors postInterruptPending
+	// in the node state.
+	MinPostInterruptPendingVersion = "v0.23.0"
 )
 
 // CompareVersions compares two semver versions.
@@ -456,19 +459,43 @@ func CordonKeeperForReset(ctx context.Context, cmd *cobra.Command, dynamicClient
 // edit to proceed — better than refusing every command in clusters where the
 // CLI can't see the operator's namespace.
 func CheckNodeStateOperatorVersion(ctx context.Context, cmd *cobra.Command, kube kubernetes.Interface, namespace string, skyhook *v1alpha1.NodeWright) error {
-	opVersion := GetSkyhookVersion(skyhook)
-	if opVersion == "" || !IsValidVersion(opVersion) {
-		deployVersion, derr := DiscoverOperatorVersion(ctx, kube, namespace)
-		if derr == nil && IsValidVersion(deployVersion) {
-			opVersion = deployVersion
-		} else {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: unable to determine operator version; cannot verify compatibility (requires %s+)\n", MinNodeStateSupportVersion)
-		}
+	opVersion := runningOperatorVersion(ctx, kube, namespace, skyhook)
+	if opVersion == "" {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: unable to determine operator version; cannot verify compatibility (requires %s+)\n", MinNodeStateSupportVersion)
+		return nil
 	}
-	if IsValidVersion(opVersion) && CompareVersions(opVersion, MinNodeStateSupportVersion) < 0 {
+	if CompareVersions(opVersion, MinNodeStateSupportVersion) < 0 {
 		return fmt.Errorf("operator version %s does not support this command; minimum supported version is %s", opVersion, MinNodeStateSupportVersion)
 	}
 	return nil
+}
+
+// WarnPostInterruptIgnored warns when the operator is too old, or of unknown version, to honor a
+// post-interrupt that an edited node state still owes. The edit goes ahead either way.
+func WarnPostInterruptIgnored(ctx context.Context, cmd *cobra.Command, kube kubernetes.Interface, namespace string, skyhook *v1alpha1.NodeWright) {
+	opVersion := runningOperatorVersion(ctx, kube, namespace, skyhook)
+	// "-0" sorts before every pre-release, so that version's release candidates count as new enough
+	if opVersion != "" && CompareVersions(opVersion, MinPostInterruptPendingVersion+"-0") >= 0 {
+		return
+	}
+	if opVersion == "" {
+		opVersion = "unknown"
+	}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: post-interrupt is still owed on some of these nodes, and operators before %s ignore that (operator version: %s), "+
+		"so the package may complete without it. There, use 'package rerun' without --stage: it runs the package from the start, and can run its interrupt again.\n",
+		MinPostInterruptPendingVersion, opVersion)
+}
+
+// runningOperatorVersion reads the version the operator stamped on the NodeWright, or else the one on
+// its Deployment. It returns "" when neither is valid semver.
+func runningOperatorVersion(ctx context.Context, kube kubernetes.Interface, namespace string, skyhook *v1alpha1.NodeWright) string {
+	if v := GetSkyhookVersion(skyhook); IsValidVersion(v) {
+		return v
+	}
+	if v, err := DiscoverOperatorVersion(ctx, kube, namespace); err == nil && IsValidVersion(v) {
+		return v
+	}
+	return ""
 }
 
 // GetSkyhookVersion extracts the operator version from a Skyhook's annotation.
