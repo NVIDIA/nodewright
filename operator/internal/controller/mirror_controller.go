@@ -56,8 +56,10 @@ import (
 	nwv1 "github.com/NVIDIA/nodewright/operator/api/nodewright/v1alpha1"
 	skyhookv1 "github.com/NVIDIA/nodewright/operator/api/v1alpha1"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -144,7 +146,8 @@ func isMigrated(legacy client.Object) bool {
 
 // SkyhookMirrorReconciler mirrors legacy Skyhook objects into NodeWright objects.
 type SkyhookMirrorReconciler struct {
-	Client client.Client
+	Client   client.Client
+	Recorder events.EventRecorder
 }
 
 func (r *SkyhookMirrorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -154,12 +157,30 @@ func (r *SkyhookMirrorReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return reconcileMirror(ctx, r.Client, req.NamespacedName, "Skyhook", "NodeWright", legacySkyhookFinalizer, legacy, target,
 		func() error { return skyhookv1.Convert_Skyhook_To_NodeWright(legacy, target) },
 		func() { target.Spec = nwv1.NodeWrightSpec{} },
+		func() bool { return r.refuseLongName(ctx, legacy) },
 	)
+}
+
+// refuseLongName reports whether legacy has a name the NodeWright webhook refuses,
+// and says so in a Warning event. A name cannot change, so the caller must not retry.
+func (r *SkyhookMirrorReconciler) refuseLongName(ctx context.Context, legacy *skyhookv1.Skyhook) bool {
+	if len(legacy.Name) <= nwv1.MaxNodeWrightNameLength {
+		return false
+	}
+	log.FromContext(ctx).Info("not migrating legacy Skyhook: its name is too long for a NodeWright",
+		"name", legacy.Name, "limit", nwv1.MaxNodeWrightNameLength)
+	r.Recorder.Eventf(legacy, nil, corev1.EventTypeWarning, "NameTooLong", "Migrate",
+		"Not migrated: the name has %d characters and NodeWright names are limited to %d. Create a NodeWright with a shorter name and the same spec, paused or disabled if this Skyhook is. Its packages and interrupts, reboots included, run again.",
+		len(legacy.Name), nwv1.MaxNodeWrightNameLength)
+	return true
 }
 
 func (r *SkyhookMirrorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Client == nil {
 		r.Client = mgr.GetClient()
+	}
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorder("skyhook-mirror")
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("skyhook-mirror").
@@ -182,6 +203,7 @@ func (r *DeploymentPolicyMirrorReconciler) Reconcile(ctx context.Context, req ct
 	return reconcileMirror(ctx, r.Client, req.NamespacedName, "DeploymentPolicy", "DeploymentPolicy", "", legacy, target,
 		func() error { return skyhookv1.Convert_DeploymentPolicy_To_NodeWright(legacy, target) },
 		func() { target.Spec = nwv1.DeploymentPolicySpec{} },
+		func() bool { return false },
 	)
 }
 
@@ -199,7 +221,9 @@ func (r *DeploymentPolicyMirrorReconciler) SetupWithManager(mgr ctrl.Manager) er
 // are caller-owned destination objects (so Convert can write directly into
 // target). convert builds the desired target from the freshly-fetched legacy
 // object; resetTargetSpec zeroes the target spec before a re-sync so the
-// converter's overwrite does not leave stale sub-fields behind.
+// converter's overwrite does not leave stale sub-fields behind. refuseCreate
+// reports whether a missing target can never be created, which leaves the legacy
+// object unstamped and is not retried.
 func reconcileMirror(
 	ctx context.Context,
 	c client.Client,
@@ -208,6 +232,7 @@ func reconcileMirror(
 	legacy, target client.Object,
 	convert func() error,
 	resetTargetSpec func(),
+	refuseCreate func() bool,
 ) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("legacyKind", legacyKind, "name", key.Name)
 
@@ -259,6 +284,9 @@ func reconcileMirror(
 	getErr := c.Get(ctx, key, existing)
 	switch {
 	case apierrors.IsNotFound(getErr):
+		if refuseCreate() {
+			return ctrl.Result{}, nil
+		}
 		stampMirror(target, key.Name, legacy.GetGeneration())
 		if err := c.Create(ctx, target); err != nil {
 			// The cache has not seen a target that exists yet. Look again once it has,

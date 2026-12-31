@@ -21,9 +21,8 @@ Two controller changes make this work:
    and a message listing them. The condition is **stage-agnostic** —
    malformed state affects install, upgrade, uninstall, and finalizer
    decisions, so it deserves its own signal rather than being folded into
-   `UninstallFailed`. Node names longer than 10 characters are truncated to
-   the first 10 chars plus `"..."` so the message stays compact on
-   clusters with DNS-style node names.
+   `UninstallFailed`. Up to five node names are listed in full so the affected nodes
+   can be identified directly.
 
 ## Test Scenario
 
@@ -47,12 +46,4 @@ No uninstall is required — that's the point of the dedicated condition.
 
 - `NewSkyhookNodeOnly` tolerates malformed state annotations — reconcile
   proceeds far enough to surface the problem instead of dead-looping
-- `UpdateNodeStateMalformedCondition` lists every affected node
-- Truncation: node names longer than 10 characters appear as `<first10>...`
-- `Reason=ParseError` (distinct from `UninstallFailed` / `UninstallPodFailing`)
-- Condition cleared automatically once every node's state is parseable again
-
-## Files
-
-- `chainsaw-test.yaml` — Main test: install → corrupt → assert condition → repair → assert condition gone
-- `nodewright.yaml` — Minimal NodeWright with one package (`mypkg:2.1.4`, no uninstall block)
+- `UpdateNodeStateMalformedCondition` lists up to five affected nodes in full

@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: cli-interrupt-pending
+spec:
+  concurrent: false
+  timeouts:
+    assert: 180s
+    exec: 90s
+  catch:
+    - get:
+        apiVersion: v1
+        kind: Node
+        selector: nodewright.nvidia.com/test-node=skyhooke2e
+        format: yaml
+    - get:
+        apiVersion: nodewright.nvidia.com/v1alpha1
+        kind: NodeWright
+        name: cli-interrupt-pending-test
+        format: yaml
+    - get:
+        apiVersion: v1
+        kind: Pod
+        namespace: nodewright
+        format: yaml
+  steps:
+  - name: reset-state
+    try:
+    - script:
+        content: |
+          set -eu
+          nodes=$(kubectl get nodes -l nodewright.nvidia.com/test-node=skyhooke2e -o jsonpath='{.items[*].metadata.name}')
+          ../nodewright-cli node reset $nodes --nodewright cli-interrupt-pending-test --confirm
+          kubectl delete nodewright cli-interrupt-pending-test --ignore-not-found
+
+  - name: setup-nodewright
+    try:
+    - apply:
+        file: nodewright.yaml
+    - assert:
+        file: assert-nodewright-complete.yaml
+
+  - name: disable-nodewright
+    try:
+    - script:
+        content: |
+          ../nodewright-cli disable cli-interrupt-pending-test --confirm
+    - assert:
+        file: assert-nodewright-disabled.yaml
+
+  - name: check-interrupt-pending
+    try:
+    - script:
+        content: |
+          set -eu
+          name=cli-interrupt-pending-test
+          node=$(kubectl get nodes -l nodewright.nvidia.com/test-node=skyhooke2e -o jsonpath='{.items[0].metadata.name}')
+
+          check_entry() {
+            raw=$(kubectl get node "$node" -o jsonpath='{.metadata.annotations.nodewright\.nvidia\.com/nodeState_cli-interrupt-pending-test}')
+            if ! printf '%s' "$raw" | jq -e --arg key "$1|1.2.3" --arg stage "$2" --arg state "$3" --arg pending "$4" '
+              .[$key] |
+              .stage == $stage and .state == $state and
+              (if $pending == "true" then .interruptPending == true else has("interruptPending") | not end)
+            ' >/dev/null; then
+              echo "node $node: expected $1 stage=$2 state=$3 interruptPending=$4, got: $raw"
+              exit 1
+            fi
+          }
+
+          ../nodewright-cli package rerun with-interrupt --nodewright "$name" --node "$node" --stage interrupt --confirm
+          check_entry with-interrupt interrupt in_progress true
+
+          ../nodewright-cli package rerun with-interrupt --nodewright "$name" --node "$node" --stage post-interrupt --confirm
+          check_entry with-interrupt post-interrupt in_progress absent
+
+          ../nodewright-cli update-state "$name" with-interrupt 1.2.3 apply in_progress --node "$node" --confirm
+          check_entry with-interrupt apply in_progress true
+
+          ../nodewright-cli update-state "$name" with-interrupt 1.2.3 interrupt complete --node "$node" --confirm
+          check_entry with-interrupt interrupt complete absent
+
+          ../nodewright-cli update-state "$name" with-interrupt 1.2.3 config in_progress --node "$node" --confirm
+          check_entry with-interrupt config in_progress absent
+
+          ../nodewright-cli package rerun no-interrupt --nodewright "$name" --node "$node" --stage interrupt --confirm
+          check_entry no-interrupt interrupt in_progress absent
+
+          ../nodewright-cli update-state "$name" no-interrupt 1.2.3 apply in_progress --node "$node" --confirm
+          check_entry no-interrupt apply in_progress absent
