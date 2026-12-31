@@ -107,15 +107,34 @@ kubectl get skyhooks.skyhook.nvidia.com -o jsonpath='{range .items[*]}{.metadata
 NodeWright names are [limited to 50 characters](../user-guide/custom-resource.md#resource-level). A
 `Skyhook` with a longer name and no `NodeWright` yet is **not migrated**, and the operator stops managing it.
 The mirror records a `NameTooLong` warning event on it, does not stamp it, and does not retry. To find these
-objects, look for a `Skyhook` with no `migrated-to` stamp, or list the events:
+objects, look for a `Skyhook` with no `migrated-to` stamp in the list above. Recent events name them too, but
+events expire (after one hour by default), so an empty list does not mean that no `Skyhook` is affected:
 
 ```bash
 kubectl get events -A --field-selector reason=NameTooLong
 ```
 
-Create a `NodeWright` with a shorter name and the same spec yourself, then delete the `Skyhook`. Its
-packages **run again** on the nodes, because node state is stored under the name. A legacy
-`DeploymentPolicy` has no such limit.
+To move one, create a `NodeWright` with a shorter name and the same spec yourself, then delete the `Skyhook`.
+Nothing but the spec carries over:
+
+- **Packages and their interrupts run again, reboots included.** Node state is stored under the name, and
+  the record of completed interrupts under the UID, so nodes can be cordoned, drained and rebooted again.
+- **A paused or disabled `Skyhook` needs the same on the new object.** Otherwise the rollout that someone
+  stopped starts. Set the annotation `nodewright.nvidia.com/pause` or `nodewright.nvidia.com/disable` to
+  `"true"` in the manifest you create it from. The `skyhook.nvidia.com/` keys have no effect on a `NodeWright`.
+- **A node can still be cordoned for the old name**, if the `Skyhook` was stopped during an interrupt. The new
+  `NodeWright` does not release that cordon, so the node stays unschedulable when it completes. Remove the
+  annotation under both prefixes, because the operator copies the legacy one again:
+
+  ```bash
+  kubectl annotate node <node> nodewright.nvidia.com/cordon_<old-name>- skyhook.nvidia.com/cordon_<old-name>-
+  ```
+
+  Then uncordon the node, after the checks in
+  [Orphaned Cordon Recovery](../architecture/interrupt-flow.md#orphaned-cordon-recovery): another
+  `NodeWright` can hold a cordon on it too.
+
+A legacy `DeploymentPolicy` has no such limit.
 
 ### Migration is one-time
 
@@ -509,7 +528,8 @@ removal release:
 **Will my nodes reboot during the upgrade?** No (unless a package interrupt was mid-flight, and even then
 the agent skips an already-completed interrupt). Per-node state is migrated and legacy workloads are
 cleaned up, so packages are not re-run; still upgrade against idle, `complete` Skyhooks as required by the
-prerequisite above.
+prerequisite above. A `Skyhook` with a [name over 50 characters](#names-over-50-characters) is not migrated,
+and the `NodeWright` you create for it does run its interrupts again.
 
 **Does the operator write to my `Skyhook` objects?** Only one annotation. Once the `NodeWright` exists,
 the mirror adds `nodewright.nvidia.com/migrated-to` (see [Migration is one-time](#migration-is-one-time))

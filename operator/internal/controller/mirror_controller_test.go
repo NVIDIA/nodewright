@@ -601,7 +601,7 @@ var _ = Describe("Mirror controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(ctrl.Result{}))
 			Expect(recorder.Events).To(Receive(And(
-				HavePrefix("Warning NameTooLong"), ContainSubstring("51 characters"), ContainSubstring("limited to 50"),
+				HavePrefix("Warning NameTooLong"), ContainSubstring("51 characters"), ContainSubstring("limited to 50"), ContainSubstring("paused or disabled"),
 				ContainSubstring("Create a NodeWright with a shorter name"))))
 			Expect(recorder.Events).To(BeEmpty())
 			Expect(c.Get(ctx, key, &nwv1.NodeWright{})).To(Satisfy(apierrors.IsNotFound))

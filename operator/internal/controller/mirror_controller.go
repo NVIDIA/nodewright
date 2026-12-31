@@ -170,7 +170,7 @@ func (r *SkyhookMirrorReconciler) refuseLongName(ctx context.Context, legacy *sk
 	log.FromContext(ctx).Info("not migrating legacy Skyhook: its name is too long for a NodeWright",
 		"name", legacy.Name, "limit", nwv1.MaxNodeWrightNameLength)
 	r.Recorder.Eventf(legacy, nil, corev1.EventTypeWarning, "NameTooLong", "Migrate",
-		"Not migrated: the name has %d characters and NodeWright names are limited to %d. Create a NodeWright with a shorter name and the same spec.",
+		"Not migrated: the name has %d characters and NodeWright names are limited to %d. Create a NodeWright with a shorter name and the same spec, paused or disabled if this Skyhook is. Its packages and interrupts, reboots included, run again.",
 		len(legacy.Name), nwv1.MaxNodeWrightNameLength)
 	return true
 }
