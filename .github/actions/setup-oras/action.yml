@@ -30,7 +30,7 @@ runs:
         ORAS_VERSION: "1.3.3"
         ORAS_SHA256_AMD64: 9ce999f8d2de03fc03968b29d743077a58783e545e5eaa53917ca177352d0e59
         ORAS_SHA256_ARM64: ac7156f93a21e903f7ad606c792f3560f17e0cd0e36365634701b1e7cc4e4eca
-      run: |
+      run: |  # zizmor: ignore[github-env] appends a fixed install directory
         set -euo pipefail
 
         case "$(uname -m)" in

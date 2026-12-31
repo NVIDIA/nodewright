@@ -29,6 +29,10 @@
 // pattern. The tests therefore read these files with a real YAML parser without
 // putting a dependency anywhere near the release path.
 //
+// It also pins that workflows on fork-reachable privileged triggers do not name
+// pull request input in their steps, a property of workflow files read the same
+// way.
+//
 // The published layout as a whole is pinned by a golden file, rendered in
 // evidence_test.go. The rules that must NOT be repairable by regenerating a
 // golden -- which subject each attestation targets, which flags every cosign
@@ -94,12 +98,22 @@ type Step struct {
 // bool and fails the whole document.
 type stringMap map[string]string
 
+// Aliases are followed because an alias node carries no value of its own, so a
+// `*anchor` would otherwise read as empty and hide what it points to.
 func (m *stringMap) UnmarshalYAML(node *yaml.Node) error {
 	*m = stringMap{}
+	node = resolveAlias(node)
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		(*m)[node.Content[i].Value] = node.Content[i+1].Value
+		(*m)[node.Content[i].Value] = resolveAlias(node.Content[i+1]).Value
 	}
 	return nil
+}
+
+func resolveAlias(node *yaml.Node) *yaml.Node {
+	for node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = node.Alias
+	}
+	return node
 }
 
 // ActionInput is a composite action's declared input. Only the default matters
@@ -126,6 +140,8 @@ type CompositeAction struct {
 // Job is one workflow job.
 type Job struct {
 	Name            string     `yaml:"name"`
+	Uses            string     `yaml:"uses"`
+	With            stringMap  `yaml:"with"`
 	If              string     `yaml:"if"`
 	ContinueOnError string     `yaml:"continue-on-error"`
 	Environment     string     `yaml:"environment"`
@@ -182,10 +198,34 @@ func (l *stringList) UnmarshalYAML(node *yaml.Node) error {
 
 // Workflow is a workflow YAML file.
 type Workflow struct {
-	Name string  `yaml:"name"`
-	Jobs jobList `yaml:"jobs"`
+	Name string      `yaml:"name"`
+	On   triggerList `yaml:"on"`
+	Jobs jobList     `yaml:"jobs"`
 
 	path string
+}
+
+// triggerList decodes `on:` to the event names it lists. GitHub Actions accepts
+// one event as a string, several as a list, or a mapping of event to filters.
+type triggerList []string
+
+func (l *triggerList) UnmarshalYAML(node *yaml.Node) error {
+	node = resolveAlias(node)
+	switch node.Kind {
+	case yaml.ScalarNode:
+		*l = triggerList{node.Value}
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			*l = append(*l, resolveAlias(item).Value)
+		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			*l = append(*l, resolveAlias(node.Content[i]).Value)
+		}
+	default:
+		return fmt.Errorf("decoding on: at line %d: unexpected YAML kind %v", node.Line, node.Kind)
+	}
+	return nil
 }
 
 // NamedJob keeps a job together with its id.
