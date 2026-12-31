@@ -27,8 +27,8 @@ spec:
   
   packages:
     test-package:
-      version: "6.2.0"
+      version: "1.2.3"
       image: ghcr.io/nvidia/skyhook/agentless
       env:
         - name: SLEEP_LEN
-          value: "2"
+          value: "5"
