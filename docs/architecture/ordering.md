@@ -84,6 +84,8 @@ When a [DeploymentPolicy](../user-guide/deployment-policy.md) controls the batch
 - The second batch continues from where the first left off (e.g., `3, 4, 5, ...`)
 - Values are monotonically increasing across batches and never reused within a rollout
 - Within a batch, nodes are sorted by name for deterministic tiebreaking
+- A node gets its number when it is picked for a batch and keeps it in every Job until it completes, even if other nodes finish first
+- A node that runs again after completing, or that comes back after it was deleted or stopped matching the node selector, is picked again and gets a new, higher number
 
 ### Use case: kubeadm upgrades
 

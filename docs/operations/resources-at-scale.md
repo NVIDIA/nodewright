@@ -18,6 +18,18 @@ For the equations below the variables are as follows:
 | request | max(256Mi, N * 0.4) |
 | limit   | max(N *.8* max(P * 0.4, 1), 512) |
 
+## NodeWright status size
+
+A NodeWright's status holds an entry for every node it selects, and that entry grows with the number of packages. By default etcd refuses to store an object over about 1.5 MiB. In a test with 40-character node names, a NodeWright with three packages reached that at about 2,400 nodes.
+
+When the status can no longer be saved, the operator records a Warning event on the NodeWright (reason `StatusTooLarge`) and that rollout stops: Jobs already running finish, but no node starts its next stage and no new node is picked. Other NodeWrights can stop too, because the failed save ends the operator's pass. To see how close a NodeWright is, check its size in bytes:
+
+```bash
+kubectl get nodewright <name> -o json | jq -c . | wc -c
+```
+
+To get under the limit, split the NodeWright into several with fewer nodes or fewer packages each. Raising etcd's `--max-request-bytes` helps only up to 2 MiB, which is the limit of the apiserver's etcd client.
+
 ## Soft memory limit
 
 Left to its defaults (`GOGC=100`), the Go runtime lets the heap grow to about twice the live heap before it collects, and it does not know about the container's memory limit. Without a soft limit, the container limit has to cover roughly twice what the operator actually holds, and the first sign of a limit set too low is the kernel OOM-killing the pod.

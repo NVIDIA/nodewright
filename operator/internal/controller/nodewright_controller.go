@@ -75,6 +75,7 @@ const (
 	EventsReasonSkyhookStateChange = "State"
 	EventsReasonNodeReboot         = "Reboot"
 	EventsReasonAutoTaint          = "AutoTaint"
+	EventsReasonStatusTooLarge     = "StatusTooLarge"
 	EventTypeNormal                = "Normal"
 	// EventTypeWarning = "Warning"
 	TaintUnschedulable     = corev1.TaintNodeUnschedulable
@@ -1242,7 +1243,7 @@ func (r *SkyhookReconciler) HandleMigrations(ctx context.Context, clusterState *
 
 		if skyhook.GetSkyhook().Updated {
 			statusPatch := client.MergeFrom(clusterState.tracker.GetOriginal(skyhook.GetSkyhook().NodeWright))
-			if err = r.Status().Patch(ctx, skyhook.GetSkyhook().NodeWright, statusPatch); err != nil {
+			if err = r.patchNodeWrightStatus(ctx, skyhook.GetSkyhook().NodeWright, statusPatch); err != nil {
 				return false, fmt.Errorf("error patching during migration nodewright status [%s]: %w", skyhook.GetSkyhook().Name, err)
 			}
 
@@ -1838,7 +1839,7 @@ func (r *SkyhookReconciler) TrackReboots(ctx context.Context, clusterState *clus
 			// carries the snapshot of every status field for this NodeWright, so a reconcile
 			// for another NodeWright can lose a resource-version race and abort the whole pass.
 			patch := client.MergeFrom(clusterState.tracker.GetOriginal(skyhook.GetSkyhook().NodeWright))
-			err := r.Status().Patch(ctx, skyhook.GetSkyhook().NodeWright, patch)
+			err := r.patchNodeWrightStatus(ctx, skyhook.GetSkyhook().NodeWright, patch)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("error patching nodewright status after reboot [%s]: %w", skyhook.GetSkyhook().Name, err))
 				nodewrightPassWriteErrors.WithLabelValues(skyhook.GetSkyhook().Name, writeRebootBootID).Inc()
@@ -1924,6 +1925,78 @@ func (r *SkyhookReconciler) saveThenWrap(ctx context.Context, clusterState *clus
 	return err
 }
 
+// savePicks persists the nodes this pass picked. It runs before the pass acts on them: a pick lost
+// after its Job started would be made again with another node order, and two nodes could both run as
+// the first one. It writes only the ordering fields, so the rest of the status still waits for the
+// node changes it describes.
+func (r *SkyhookReconciler) savePicks(ctx context.Context, clusterState *clusterState, skyhook *wrapper.Skyhook) error {
+	original, ok := clusterState.tracker.GetOriginal(skyhook.NodeWright).(*v1alpha1.NodeWright)
+	if !ok {
+		return fmt.Errorf("saving picked nodes for nodewright %s: no original to compare with", skyhook.Name)
+	}
+	saved := true
+	for name := range skyhook.Status.NodePriority {
+		if _, ok := original.Status.NodePriority[name]; !ok {
+			saved = false
+			break
+		}
+	}
+	if saved {
+		return nil
+	}
+
+	ordering := func(nw *v1alpha1.NodeWright) *v1alpha1.NodeWright {
+		return &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: nw.Name, UID: nw.UID},
+			Status: v1alpha1.NodeWrightStatus{
+				NodePriority:      maps.Clone(nw.Status.NodePriority),
+				NodeOrderOffset:   nw.Status.NodeOrderOffset,
+				NodeOrderFinished: nw.Status.NodeOrderFinished,
+			},
+		}
+	}
+	picks := ordering(skyhook.NodeWright)
+	// Only in one side of the diff, so it is sent as a precondition: over a reset or an earlier save
+	// this pass did not read, the picks would get numbers that change on the next pass.
+	picks.ResourceVersion = skyhook.ResourceVersion
+	if err := r.patchNodeWrightStatus(ctx, picks, client.MergeFrom(ordering(original))); err != nil {
+		return fmt.Errorf("saving picked nodes for nodewright %s: %w", skyhook.Name, err)
+	}
+
+	// The save at the end of the pass is a diff against the original. Without these, a node picked
+	// and removed in this pass is in neither side of that diff and would stay picked.
+	original.Status.NodePriority = maps.Clone(skyhook.Status.NodePriority)
+	original.Status.NodeOrderOffset = skyhook.Status.NodeOrderOffset
+	original.Status.NodeOrderFinished = skyhook.Status.NodeOrderFinished
+	// After an earlier write in this pass that diff holds a resourceVersion precondition too, so it
+	// has to be the version this write produced.
+	if skyhook.ResourceVersion != original.ResourceVersion {
+		skyhook.ResourceVersion = picks.ResourceVersion
+	}
+	return nil
+}
+
+// patchNodeWrightStatus patches a NodeWright's status, and records an event when the write failed
+// because the NodeWright is too large to store. A condition cannot carry that, since it would be
+// part of the status that is too large.
+func (r *SkyhookReconciler) patchNodeWrightStatus(ctx context.Context, nw *v1alpha1.NodeWright, patch client.Patch) error {
+	err := r.Status().Patch(ctx, nw, patch)
+	if err != nil && isTooLargeToStore(err) {
+		r.recorder.Eventf(nw, nil, corev1.EventTypeWarning, EventsReasonStatusTooLarge, "SaveFailed",
+			"NodeWright [%s] is too large to store in etcd, so its rollout is stopped and other NodeWrights can stop too. Split it into NodeWrights with fewer nodes or packages.", nw.Name)
+	}
+	return err
+}
+
+// isTooLargeToStore reports whether a write failed on the size of the object. Only the apiserver's
+// own limit has a status reason; etcd's limit and its client's arrive as a plain 500, so those are
+// recognized by their text.
+func isTooLargeToStore(err error) bool {
+	return apierrors.IsRequestEntityTooLargeError(err) ||
+		strings.Contains(err.Error(), "etcdserver: request is too large") ||
+		strings.Contains(err.Error(), "trying to send message larger than max")
+}
+
 // filterApplicablePackages drops packages whose uninstall is in progress or already
 // completed on this node. See shouldSkipApplyForUninstall for the exact rule.
 func filterApplicablePackages(toRun []*v1alpha1.Package, nodeState v1alpha1.NodeState, beingDeleted bool) []*v1alpha1.Package {
@@ -1978,6 +2051,12 @@ func (r *SkyhookReconciler) RunSkyhookPackages(ctx context.Context, clusterState
 		return nil, err
 	}
 	selectedNode := nodePicker.SelectNodes(skyhook, clusterState.skyhooks, launched)
+	if err := r.savePicks(ctx, clusterState, skyhook.GetSkyhook()); apierrors.IsConflict(err) {
+		logger.Info("nodewright changed since this pass read it, picking nodes again", "nodewright", skyhook.GetSkyhook().Name)
+		return &ctrl.Result{RequeueAfter: time.Second * 2}, nil
+	} else if err != nil {
+		return nil, err
+	}
 
 	for _, node := range selectedNode {
 		// Skip nodes that are waiting on higher-priority skyhooks
@@ -2250,7 +2329,7 @@ func (r *SkyhookReconciler) SaveNodesAndSkyhook(ctx context.Context, clusterStat
 	// Saving nodes first can consume that trigger while leaving ShouldStop persisted.
 	if skyhook.GetSkyhook().VersionChangeResetPending {
 		patch := client.MergeFrom(clusterState.tracker.GetOriginal(skyhook.GetSkyhook().NodeWright))
-		if err := r.Status().Patch(ctx, skyhook.GetSkyhook().NodeWright, patch); err != nil {
+		if err := r.patchNodeWrightStatus(ctx, skyhook.GetSkyhook().NodeWright, patch); err != nil {
 			return false, []error{fmt.Errorf("persisting version-change batch reset: %w", err)}
 		}
 		skyhook.GetSkyhook().VersionChangeResetPending = false
@@ -2316,7 +2395,7 @@ func (r *SkyhookReconciler) SaveNodesAndSkyhook(ctx context.Context, clusterStat
 
 	if len(errs) == 0 && skyhook.GetSkyhook().Updated {
 		patch := client.MergeFrom(clusterState.tracker.GetOriginal(skyhook.GetSkyhook().NodeWright))
-		err := r.Status().Patch(ctx, skyhook.GetSkyhook().NodeWright, patch)
+		err := r.patchNodeWrightStatus(ctx, skyhook.GetSkyhook().NodeWright, patch)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3170,7 +3249,7 @@ func (r *SkyhookReconciler) HandleFinalizer(ctx context.Context, skyhook Skyhook
 			// immediately, so a status update afterward would race that deletion into a
 			// spurious NotFound.
 			statusPatch := client.MergeFrom(clusterState.tracker.GetOriginal(skyhook.GetSkyhook().NodeWright))
-			if err := r.Status().Patch(ctx, skyhook.GetSkyhook().NodeWright, statusPatch); err != nil {
+			if err := r.patchNodeWrightStatus(ctx, skyhook.GetSkyhook().NodeWright, statusPatch); err != nil {
 				return false, fmt.Errorf("error patching nodewright status: %w", err)
 			}
 

@@ -875,6 +875,42 @@ var _ = Describe("NodePicker ignored batch nodes", func() {
 		_, ignored = state.GetNode("ignored")
 	})
 
+	It("numbers one pass's picks by name across compartments", func() {
+		compartment := func(name string) v1alpha1.Compartment {
+			return v1alpha1.Compartment{
+				Name:     name,
+				Selector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": name}},
+				Budget:   v1alpha1.DeploymentBudget{Percent: ptr(100)},
+			}
+		}
+		node := func(name, pool string) corev1.Node {
+			return corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"pool": pool}}}
+		}
+		cluster, err := BuildState(
+			&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{{
+				ObjectMeta: metav1.ObjectMeta{Name: "pools"},
+				Spec: v1alpha1.NodeWrightSpec{DeploymentPolicy: "pools", Packages: v1alpha1.Packages{
+					"pkg": {PackageRef: v1alpha1.PackageRef{Name: "pkg", Version: "1.0.0"}, Image: "example/pkg"},
+				}},
+			}}},
+			&corev1.NodeList{Items: []corev1.Node{node("d", "even"), node("a", "odd"), node("b", "even"), node("c", "odd")}},
+			&v1alpha1.DeploymentPolicyList{Items: []v1alpha1.DeploymentPolicy{{
+				ObjectMeta: metav1.ObjectMeta{Name: "pools"},
+				Spec: v1alpha1.DeploymentPolicySpec{
+					Default:      v1alpha1.PolicyDefault{Budget: v1alpha1.DeploymentBudget{Percent: ptr(100)}},
+					Compartments: []v1alpha1.Compartment{compartment("odd"), compartment("even")},
+				},
+			}}},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		pools := cluster.skyhooks[0]
+
+		Expect(NewNodePicker(testLogger, nil).SelectNodes(pools, cluster.skyhooks, nil)).To(HaveLen(4))
+		for order, name := range []string{"a", "b", "c", "d"} {
+			Expect(pools.GetSkyhook().NodeOrder(name)).To(Equal(order), name)
+		}
+	})
+
 	DescribeTable("releases ignored nodes before selecting the next batch",
 		func(status v1alpha1.Status) {
 			ignored.SetStatus(status)

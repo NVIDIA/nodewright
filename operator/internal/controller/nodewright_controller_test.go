@@ -2515,6 +2515,178 @@ var _ = Describe("skyhook controller tests", func() {
 		Expect(getNodeOrder(podC)).To(Equal("2"))
 	})
 
+	// The suite manager's heavy pass drives these rollouts. envtest has no Job controller, so the
+	// specs finish each Job by hand and record it through JobReconcile.
+	Context("SKYHOOK_NODE_ORDER across a node's Jobs", func() {
+		const orderTimeout = 30 * time.Second
+		selectorLabel := "node-order-rollout"
+		nameLabel := fmt.Sprintf("%s/name", v1alpha1.METADATA_PREFIX)
+		stageLabel := fmt.Sprintf("%s/stage", v1alpha1.METADATA_PREFIX)
+		nodeMetaLabel := fmt.Sprintf("%s/skyhook-node-meta", v1alpha1.METADATA_PREFIX)
+		pkg := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "pkg", Version: "1.0.0"}, Image: "ghcr.io/org/pkg"}
+
+		createNode := func(name, rollout string) *corev1.Node {
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{selectorLabel: rollout}}}
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, node))).To(Succeed()) })
+			return node
+		}
+
+		// startRollout picks every node in one batch. A DeploymentPolicy, even at 100%, makes the
+		// pick order deterministic: oldest node first, then by name.
+		startRollout := func(name string) {
+			policy := &v1alpha1.DeploymentPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: v1alpha1.DeploymentPolicySpec{Default: v1alpha1.PolicyDefault{
+					Budget: v1alpha1.DeploymentBudget{Percent: ptr(100)},
+					Strategy: &v1alpha1.DeploymentStrategy{Fixed: &v1alpha1.FixedStrategy{
+						InitialBatch: ptr(3), BatchThreshold: ptr(100), SafetyLimit: ptr(50),
+					}},
+				}},
+			}
+			Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, policy))).To(Succeed()) })
+
+			// Runs after the NodeWright is gone, or the pass would recreate what this deletes.
+			// envtest has no garbage collector to finish a foreground delete.
+			DeferCleanup(func() {
+				var jobs batchv1.JobList
+				Expect(k8sClient.List(ctx, &jobs, client.InNamespace(opts.Namespace), client.MatchingLabels{nameLabel: name})).To(Succeed())
+				for i := range jobs.Items {
+					job := &jobs.Items[i]
+					patch := client.MergeFrom(job.DeepCopy())
+					job.Finalizers = nil
+					Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, job, patch))).To(Succeed())
+					Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))).To(Succeed())
+				}
+				Expect(k8sClient.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(opts.Namespace),
+					client.MatchingLabels{nodeMetaLabel: name})).To(Succeed())
+			})
+
+			nw := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: v1alpha1.NodeWrightSpec{
+					NodeSelector:     metav1.LabelSelector{MatchLabels: map[string]string{selectorLabel: name}},
+					Packages:         v1alpha1.Packages{pkg.Name: pkg},
+					DeploymentPolicy: name,
+					// envtest taints every Node not-ready and nothing clears it.
+					AdditionalTolerations: []corev1.Toleration{{
+						Key: corev1.TaintNodeNotReady, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule,
+					}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, nw)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, nw))).To(Succeed())
+				Eventually(func() error {
+					return k8sClient.Get(ctx, client.ObjectKeyFromObject(nw), &v1alpha1.NodeWright{})
+				}).WithTimeout(orderTimeout).Should(Satisfy(apierrors.IsNotFound))
+			})
+		}
+
+		// runningJob waits until the pass has recorded the stage in_progress: a completion that
+		// lands before that is not recorded, and the stage runs again.
+		runningJob := func(rollout, nodeName string, stage v1alpha1.Stage) *batchv1.Job {
+			GinkgoHelper()
+			var jobs batchv1.JobList
+			Eventually(func(g Gomega) {
+				var node corev1.Node
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, &node)).To(Succeed())
+				state, err := parseNodeState(&node, nodeStateAnnotationKey(rollout))
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(state[pkg.GetUniqueName()].Stage).To(Equal(stage))
+				g.Expect(state[pkg.GetUniqueName()].State).To(Equal(v1alpha1.StateInProgress))
+				g.Expect(k8sClient.List(ctx, &jobs, client.InNamespace(opts.Namespace), client.MatchingLabels{
+					nameLabel: rollout, stageLabel: string(stage), jobNodeLabel: nodeLabelValue(nodeName),
+				})).To(Succeed())
+				g.Expect(jobs.Items).To(HaveLen(1))
+			}).WithTimeout(orderTimeout).Should(Succeed())
+			return &jobs.Items[0]
+		}
+
+		nodeOrder := func(rollout, nodeName string, stage v1alpha1.Stage) string {
+			GinkgoHelper()
+			for _, container := range runningJob(rollout, nodeName, stage).Spec.Template.Spec.InitContainers {
+				for _, env := range container.Env {
+					if env.Name == envSkyhookNodeOrder {
+						return env.Value
+					}
+				}
+			}
+			return ""
+		}
+
+		finishStage := func(rollout, nodeName string, stage v1alpha1.Stage) {
+			GinkgoHelper()
+			job := runningJob(rollout, nodeName, stage)
+			now := metav1.Now()
+			patch := client.MergeFrom(job.DeepCopy())
+			job.Status.StartTime = &now
+			job.Status.CompletionTime = &now
+			job.Status.Succeeded = 1
+			job.Status.Conditions = []batchv1.JobCondition{
+				{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonCompletionsReached, LastTransitionTime: now},
+				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonCompletionsReached, LastTransitionTime: now},
+			}
+			Expect(k8sClient.Status().Patch(ctx, job, patch)).To(Succeed())
+			_, err := NewJobReconciler(k8sClient, k8sClient, events.NewFakeRecorder(50), opts.JobOperatorOptions).JobReconcile(ctx, job)
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		finishNode := func(rollout, nodeName string) {
+			GinkgoHelper()
+			finishStage(rollout, nodeName, v1alpha1.StageApply)
+			finishStage(rollout, nodeName, v1alpha1.StageConfig)
+			Eventually(func(g Gomega) {
+				var nw v1alpha1.NodeWright
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rollout}, &nw)).To(Succeed())
+				g.Expect(nw.Status.NodeStatus).To(HaveKeyWithValue(nodeName, v1alpha1.StatusComplete))
+				g.Expect(nw.Status.NodePriority).ToNot(HaveKey(nodeName))
+			}).WithTimeout(orderTimeout).Should(Succeed())
+		}
+
+		It("keeps a working node's number when other nodes in its batch finish first", func() {
+			const rollout = "node-order-finish"
+			nodes := []string{"node-order-finish-a", "node-order-finish-b", "node-order-finish-c"}
+			for _, name := range nodes {
+				createNode(name, rollout)
+			}
+			startRollout(rollout)
+
+			for i, name := range nodes {
+				Expect(nodeOrder(rollout, name, v1alpha1.StageApply)).To(Equal(fmt.Sprint(i)), name)
+			}
+
+			finishNode(rollout, nodes[1])
+			finishNode(rollout, nodes[2])
+
+			Expect(nodeOrder(rollout, nodes[0], v1alpha1.StageApply)).To(Equal("0"), "the running Job is not replaced")
+			finishStage(rollout, nodes[0], v1alpha1.StageApply)
+			Expect(nodeOrder(rollout, nodes[0], v1alpha1.StageConfig)).To(Equal("0"), "the node's next Job")
+		})
+
+		It("numbers a batch by name from its first Job, with no node finishing", func() {
+			const rollout = "node-order-name"
+			const older, younger = "node-order-name-z", "node-order-name-a"
+			created := createNode(older, rollout).CreationTimestamp
+			time.Sleep(time.Until(created.Add(1100 * time.Millisecond)))
+			createNode(younger, rollout)
+			startRollout(rollout)
+
+			orders := func(stage v1alpha1.Stage) map[string]string {
+				GinkgoHelper()
+				return map[string]string{younger: nodeOrder(rollout, younger, stage), older: nodeOrder(rollout, older, stage)}
+			}
+			applyOrders := orders(v1alpha1.StageApply)
+			finishStage(rollout, older, v1alpha1.StageApply)
+			finishStage(rollout, younger, v1alpha1.StageApply)
+			configOrders := orders(v1alpha1.StageConfig)
+
+			Expect(configOrders).To(Equal(applyOrders), "each node keeps its number from one Job to the next")
+			Expect(applyOrders).To(Equal(map[string]string{younger: "0", older: "1"}))
+		})
+	})
+
 	It("should pick highest priority interrupt", func() {
 		packages := []*v1alpha1.Package{
 			{
@@ -6745,8 +6917,25 @@ var _ = Describe("Reconcile continues past a reboot-tracking write failure", fun
 					}
 					// Any other status write that drops the rebooted node from the mirror carries the reset
 					// of a reboot whose boot id was not recorded: the rollback left it for the save path.
-					if _, mirrored := nw.Status.NodeStatus["rebooted"]; !mirrored {
-						mirrorDroppedWrites++
+					// A merge patch drops an entry by setting it, or the whole map, to null.
+					data, err := patch.Data(obj)
+					if err != nil {
+						return err
+					}
+					var body struct {
+						Status map[string]json.RawMessage `json:"status"`
+					}
+					if err := json.Unmarshal(data, &body); err != nil {
+						return err
+					}
+					if raw, ok := body.Status["nodeStatus"]; ok {
+						var mirror map[string]*v1alpha1.Status
+						if err := json.Unmarshal(raw, &mirror); err != nil {
+							return err
+						}
+						if status, sent := mirror["rebooted"]; mirror == nil || (sent && status == nil) {
+							mirrorDroppedWrites++
+						}
 					}
 				}
 				if _, isNode := obj.(*corev1.Node); isNode && subResource == "status" {
@@ -9775,6 +9964,209 @@ var _ = Describe("RunSkyhookPackages saving node mutations before an early error
 		Expect(err).To(MatchError(ContainSubstring("error applying package [b-tuning:1.0.0]")))
 		Expect(persisted.Spec.Unschedulable).To(BeTrue())
 		Expect(persisted.Annotations).To(HaveKeyWithValue(cordonKey, "true"))
+	})
+})
+
+// Fake client only: the specs fail single writes in the middle of a pass.
+var _ = Describe("RunSkyhookPackages saving picks before their Jobs", func() {
+	const rollout, first, second = "save-picks", "save-picks-a", "save-picks-z"
+
+	var (
+		funcs    interceptor.Funcs
+		c        client.Client
+		r        *SkyhookReconciler
+		recorder *events.FakeRecorder
+	)
+
+	BeforeEach(func() {
+		funcs = interceptor.Funcs{}
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		c = interceptor.NewClient(newFakeClientBuilder().
+			WithScheme(scheme).
+			WithObjects(
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: first}},
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: second}},
+				&v1alpha1.NodeWright{
+					ObjectMeta: metav1.ObjectMeta{Name: rollout, Generation: 1},
+					Spec: v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{"pkg": {
+						PackageRef: v1alpha1.PackageRef{Name: "pkg", Version: "1.0.0"}, Image: "example/pkg",
+					}}},
+				}).
+			WithStatusSubresource(&v1alpha1.NodeWright{}).
+			WithIndex(&corev1.Pod{}, fieldSelectorNodeName, func(obj client.Object) []string {
+				return []string{obj.(*corev1.Pod).Spec.NodeName}
+			}).
+			Build(), interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if funcs.Patch != nil {
+					return funcs.Patch(ctx, cl, obj, patch, opts...)
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, cl client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if funcs.SubResourcePatch != nil {
+					return funcs.SubResourcePatch(ctx, cl, subResource, obj, patch, opts...)
+				}
+				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		recorder = events.NewFakeRecorder(100)
+		var err error
+		r, err = NewSkyhookReconciler(scheme, c, c, recorder, opts)
+		Expect(err).ToNot(HaveOccurred())
+	})
+
+	// readState builds the state from what is stored, as every pass does.
+	readState := func() *clusterState {
+		GinkgoHelper()
+		var nodeWrights v1alpha1.NodeWrightList
+		Expect(c.List(ctx, &nodeWrights)).To(Succeed())
+		var nodes corev1.NodeList
+		Expect(c.List(ctx, &nodes)).To(Succeed())
+		state, err := BuildState(&nodeWrights, &nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).ToNot(HaveOccurred())
+		return state
+	}
+
+	runPass := func() error {
+		GinkgoHelper()
+		state := readState()
+		_, err := r.RunSkyhookPackages(ctx, state, NewNodePicker(GinkgoLogr, nil), state.skyhooks[0])
+		return err
+	}
+
+	jobOrders := func() map[string]string {
+		GinkgoHelper()
+		var jobs batchv1.JobList
+		Expect(c.List(ctx, &jobs)).To(Succeed())
+		orders := map[string]string{}
+		for _, job := range jobs.Items {
+			for _, container := range job.Spec.Template.Spec.InitContainers {
+				for _, env := range container.Env {
+					if env.Name == envSkyhookNodeOrder {
+						orders[job.Labels[jobNodeLabel]] = env.Value
+					}
+				}
+			}
+		}
+		return orders
+	}
+
+	DescribeTable("starts no Job when the picks cannot be saved", func(failure error, warns bool) {
+		funcs.SubResourcePatch = func(ctx context.Context, cl client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*v1alpha1.NodeWright); ok {
+				return failure
+			}
+			return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		}
+
+		Expect(runPass()).To(MatchError(And(ContainSubstring("saving picked nodes for nodewright save-picks"), ContainSubstring(failure.Error()))))
+		Expect(jobOrders()).To(BeEmpty())
+		if warns {
+			Expect(recorder.Events).To(Receive(ContainSubstring("Warning StatusTooLarge")))
+		}
+		Expect(recorder.Events).ToNot(Receive())
+
+		funcs.SubResourcePatch = nil
+		Expect(runPass()).To(Succeed())
+		Expect(jobOrders()).To(Equal(map[string]string{first: "0", second: "1"}))
+	},
+		Entry("over etcd's request limit", apierrors.NewInternalError(errors.New("etcdserver: request is too large")), true),
+		Entry("over the etcd client's limit", apierrors.NewInternalError(errors.New("rpc error: code = ResourceExhausted desc = trying to send message larger than max (2355850 vs. 2097152)")), true),
+		Entry("over the apiserver's limit", apierrors.NewRequestEntityTooLargeError("limit is 3145728"), true),
+		Entry("for another reason", apierrors.NewInternalError(errors.New("etcdserver: request timed out")), false),
+	)
+
+	It("keeps every node's number when a node save fails after the Jobs were created", func() {
+		funcs.Patch = func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*corev1.Node); ok && obj.GetName() == first {
+				return apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+			}
+			return cl.Patch(ctx, obj, patch, opts...)
+		}
+		Expect(runPass()).To(MatchError(ContainSubstring("error patching node [save-picks-a]")))
+		Expect(jobOrders()).To(Equal(map[string]string{first: "0", second: "1"}))
+
+		funcs.Patch = nil
+		Expect(runPass()).To(Succeed())
+		stored := readState().skyhooks[0].GetSkyhook()
+		Expect(stored.Status.NodePriority).To(HaveLen(2))
+		Expect(stored.NodeOrder(first)).To(Equal(0))
+		Expect(stored.NodeOrder(second)).To(Equal(1))
+	})
+
+	It("starts no Job over a reset that landed after the pass read the NodeWright", func() {
+		stored := readState().skyhooks[0].GetSkyhook().NodeWright
+		used := stored.DeepCopy()
+		used.Status.NodeOrderOffset = 3
+		Expect(c.Status().Patch(ctx, used, client.MergeFrom(stored))).To(Succeed())
+		state := readState()
+		reset := client.RawPatch(types.MergePatchType, []byte(`{"status":{"nodeOrderOffset":0,"nodePriority":null}}`))
+		Expect(c.Status().Patch(ctx, used, reset)).To(Succeed())
+
+		result, err := r.RunSkyhookPackages(ctx, state, NewNodePicker(GinkgoLogr, nil), state.skyhooks[0])
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.RequeueAfter).ToNot(BeZero())
+		Expect(jobOrders()).To(BeEmpty())
+
+		Expect(runPass()).To(Succeed())
+		Expect(jobOrders()).To(Equal(map[string]string{first: "0", second: "1"}))
+	})
+
+	Context("when only a later status write is too large", func() {
+		tooLarge := apierrors.NewInternalError(errors.New("etcdserver: request is too large"))
+		failStatusWritesAfter := func(allowed int) {
+			funcs.SubResourcePatch = func(ctx context.Context, cl client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := obj.(*v1alpha1.NodeWright); ok {
+					if allowed == 0 {
+						return tooLarge
+					}
+					allowed--
+				}
+				return cl.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			}
+		}
+
+		It("warns when the save at the end of the pass fails", func() {
+			failStatusWritesAfter(1)
+			Expect(runPass()).To(MatchError(ContainSubstring(tooLarge.Error())))
+			Expect(jobOrders()).To(HaveLen(2), "the picks were saved, so the Jobs started")
+			warnings := 0
+			for len(recorder.Events) > 0 {
+				if strings.Contains(<-recorder.Events, "Warning StatusTooLarge") {
+					warnings++
+				}
+			}
+			Expect(warnings).To(Equal(1))
+		})
+
+		It("warns when the batch reset of a version change fails", func() {
+			state := readState()
+			nodeWright := state.skyhooks[0].GetSkyhook()
+			nodeWright.VersionChangeResetPending = true
+			nodeWright.Status.CompleteNodes = "0/2"
+			failStatusWritesAfter(0)
+			_, errs := r.SaveNodesAndSkyhook(ctx, state, state.skyhooks[0])
+			Expect(errs).To(ConsistOf(MatchError(ContainSubstring("persisting version-change batch reset"))))
+			Expect(recorder.Events).To(Receive(ContainSubstring("Warning StatusTooLarge")))
+		})
+	})
+
+	It("removes a node that was picked and finished in the same pass", func() {
+		state := readState()
+		nodeWright := state.skyhooks[0].GetSkyhook()
+		nodeWright.AddNodePriorities([]string{first, second}, metav1.Now())
+		Expect(r.savePicks(ctx, state, nodeWright)).To(Succeed())
+		nodeWright.RemoveNodePriority(first)
+		_, errs := r.SaveNodesAndSkyhook(ctx, state, state.skyhooks[0])
+		Expect(errs).To(BeEmpty())
+
+		stored := readState().skyhooks[0].GetSkyhook()
+		Expect(stored.Status.NodePriority).To(And(HaveLen(1), HaveKey(second)))
+		Expect(stored.NodeOrder(second)).To(Equal(1))
 	})
 })
 

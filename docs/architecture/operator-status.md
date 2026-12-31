@@ -254,11 +254,12 @@ cordon → wait → drain → uninstall → uninstall-interrupt
 
 ## NodeWright Status Fields
 
-The NodeWright resource's `.status` object includes fields that track batch rollout state. Two fields are particularly relevant for [batch stickiness](../user-guide/deployment-policy.md#batch-stickiness) and [node ordering](ordering.md#node-order-within-a-rollout):
+The NodeWright resource's `.status` object includes fields that track batch rollout state. Three fields are particularly relevant for [batch stickiness](../user-guide/deployment-policy.md#batch-stickiness) and [node ordering](ordering.md#node-order-within-a-rollout):
 
 | Field | Definition |
 |-------|------------|
 | `NodePriority` | Tracks which nodes are in the current active batch. A node stays in `NodePriority` from the time it is selected for a batch until it completes all packages. Ignored nodes and nodes with untolerated taints keep their entries for resumption but are excluded from selection. Eligible batch members finish before new nodes are selected. |
-| `NodeOrderOffset` | Cumulative count of nodes removed from `NodePriority`. Combined with a node's position in the sorted `NodePriority` map, this produces the monotonic `SKYHOOK_NODE_ORDER` value injected into package pods. |
+| `NodeOrderOffset` | Cumulative count of nodes removed from `NodePriority`. Added to the number of nodes in `NodePriority`, it is the next `SKYHOOK_NODE_ORDER` to assign. |
+| `NodeOrderFinished` | Each `SKYHOOK_NODE_ORDER` whose node left `NodePriority` while a lower-numbered node was still in it, as numbers and ranges such as `5,7-9`. It keeps the numbers of the remaining nodes from changing, and is empty once no lower-numbered node remains. An ignored node keeps its entry, so the value can span several batches. To see a node's number, read `SKYHOOK_NODE_ORDER` in its package pod. |
 
-Both fields are persisted in the CRD and survive controller restarts. They are cleared by `kubectl nodewright reset`; `kubectl nodewright deployment-policy reset` keeps them.
+These fields are persisted in the CRD and survive controller restarts. They are cleared by `kubectl nodewright reset`; `kubectl nodewright deployment-policy reset` keeps them.

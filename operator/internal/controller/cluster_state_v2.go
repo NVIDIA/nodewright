@@ -1098,30 +1098,19 @@ func pruneCompletedNodePriorities(skyhook SkyhookNodes) bool {
 	return changed
 }
 
-// upsertPick updates or inserts the node priority for a given name in the Skyhook object.
-// If the node priority already exists, it updates the priority with the current time.
-// If the node priority does not exist, it inserts a new priority with the current time.
+// upsertPicks inserts the node priorities for the nodes picked in one pass into the Skyhook object.
+// If a node priority already exists, it is left as it is.
 // The updated Skyhook object is marked as "Updated".
 //
 // Parameters:
-// - name: The name of the node.
+// - names: The names of the nodes.
 // - skyhook: The Skyhook object to update.
-func (s *NodePicker) upsertPick(name string, skyhook *wrapper.Skyhook) {
+func (s *NodePicker) upsertPicks(names []string, skyhook *wrapper.Skyhook) {
 
-	if skyhook.Status.NodePriority == nil {
-		skyhook.Status.NodePriority = make(map[string]metav1.Time)
+	skyhook.AddNodePriorities(names, metav1.Now())
+	for _, name := range names {
+		s.priorityNodes[name] = skyhook.Status.NodePriority[name].Time
 	}
-
-	if t, ok := skyhook.Status.NodePriority[name]; ok { // check if exists before inserting
-		s.priorityNodes[name] = t.Time
-		return
-	}
-
-	now := time.Now()
-	s.priorityNodes[name] = now
-
-	skyhook.Status.NodePriority[name] = metav1.NewTime(now)
-	skyhook.Updated = true
 }
 
 func CheckTaintToleration(logger logr.Logger, tolerations []corev1.Toleration, taints []corev1.Taint) bool {
@@ -1184,6 +1173,7 @@ func CheckNodeIgnoreLabel(node wrapper.SkyhookNode) bool {
 // selectNodesWithCompartments selects nodes using compartment-based batch processing
 func (np *NodePicker) selectNodesWithCompartments(s SkyhookNodes, allSkyhooks []SkyhookNodes, launched map[string]bool, compartments map[string]*wrapper.Compartment, tolerations []corev1.Toleration) []wrapper.SkyhookNode {
 	selectedNodes := make([]wrapper.SkyhookNode, 0)
+	picked := make([]string, 0)
 	nodesWithTaintTolerationIssue := make([]string, 0)
 	ignoredNodes := make([]string, 0)
 	waitingOnPredecessor := make(map[string]struct{})
@@ -1232,9 +1222,10 @@ func (np *NodePicker) selectNodesWithCompartments(s SkyhookNodes, allSkyhooks []
 				continue
 			}
 			selectedNodes = append(selectedNodes, node)
-			np.upsertPick(node.GetNode().GetName(), s.GetSkyhook())
+			picked = append(picked, node.GetNode().GetName())
 		}
 	}
+	np.upsertPicks(picked, s.GetSkyhook())
 
 	// Add condition about taint toleration issues
 	sort.Strings(nodesWithTaintTolerationIssue)

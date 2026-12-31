@@ -520,8 +520,13 @@ type NodeWrightStatus struct {
 	NodePriority map[string]metav1.Time `json:"nodePriority,omitempty"`
 
 	// NodeOrderOffset tracks the cumulative count of nodes removed from NodePriority.
-	// Used with NodePriority to compute monotonic SKYHOOK_NODE_ORDER across batches.
+	// Added to the size of NodePriority, it is the next SKYHOOK_NODE_ORDER to assign.
 	NodeOrderOffset int `json:"nodeOrderOffset,omitempty"`
+
+	// NodeOrderFinished holds each SKYHOOK_NODE_ORDER whose node left NodePriority while a node
+	// with a lower one was still in it, in ascending order as numbers and ranges, such as "5,7-9".
+	// It keeps the order of the remaining nodes from changing.
+	NodeOrderFinished string `json:"nodeOrderFinished,omitempty"`
 
 	// ConfigUpdates tracks config updates
 	ConfigUpdates map[string][]string `json:"configUpdates,omitempty"`
