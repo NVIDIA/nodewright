@@ -182,6 +182,7 @@ phase_2() {
 		|| fail "could not start the debugger pod"
 
 	$KUBECTL apply -f "$SUITE_DIR/skyhook.yaml" >/dev/null
+	$KUBECTL apply -f "$SUITE_DIR/deploymentpolicy.yaml" >/dev/null
 
 	wait_for "legacy Skyhook reaches complete" 300 \
 		bash -c "$KUBECTL get skyhook.skyhook.nvidia.com $TEST_NAME -o jsonpath='{.status.status}' | grep -qx complete"
@@ -243,6 +244,17 @@ phase_4() {
 	[ "$mirrored" = "$TEST_NAME" ] \
 		|| fail "NodeWright is not stamped mirrored-from=$TEST_NAME (got '$mirrored')"
 	log "NodeWright stamped mirrored-from=$mirrored"
+
+	## --- the mirror stamps each legacy object it migrated ---------------
+	## Here the stamp goes through the chart's ClusterRole and the live legacy webhooks,
+	## which neither envtest nor the chainsaw suite (operator run from the host, webhooks
+	## off) exercises. Without it a deleted NodeWright comes back on the next restart.
+	wait_for "legacy Skyhook stamped $NEW_PREFIX/migrated-to=$TEST_NAME" 120 \
+		names_itself skyhooks.skyhook.nvidia.com "$TEST_NAME" "$NEW_PREFIX/migrated-to"
+	wait_for "DeploymentPolicy mirrored from $POLICY_NAME" 120 \
+		names_itself deploymentpolicies.nodewright.nvidia.com "$POLICY_NAME" "$NEW_PREFIX/mirrored-from"
+	wait_for "legacy DeploymentPolicy stamped $NEW_PREFIX/migrated-to=$POLICY_NAME" 120 \
+		names_itself deploymentpolicies.skyhook.nvidia.com "$POLICY_NAME" "$NEW_PREFIX/migrated-to"
 
 	capture_state after
 
