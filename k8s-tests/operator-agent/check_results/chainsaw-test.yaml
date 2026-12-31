@@ -26,14 +26,22 @@ spec:
   steps:
   - try:
     - script:
+        ## Every script op in try runs under bash -e: chainsaw's default `sh -c` gates only
+        ## on the last command. The list is declared here and aliased by the ops below.
+        shell: bash
+        shellArgs: &errexit [-euo, pipefail, -c]
         content: |
           ## remove annotation from last run
           ../../../operator/bin/nodewright reset check-results-agent-operator --confirm 2>/dev/null || true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## reinstall the debug pod in case it was deleted
           ../setup.sh kind-worker setup
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## clean up from prior runs
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/check-results-agent-operator || true" ".*" 2
@@ -42,45 +50,71 @@ spec:
         file: nodewright.yaml
     - assert:
         file: assert.yaml
+    ## One check per script op, each with continueOnError: with errexit a block of several
+    ## checks stops at its first failure, which hides the check that tells two causes apart.
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          ## set -e because chainsaw runs script content as `sh -c`, so without it only the
-          ## last command's exit status reaches the test and every assertion above it is
-          ## decorative. interrupt/ and dont_write_logs/ set it for the same reason.
-          set -e
-
           ## Nothing else here proves a stage's script ran at all: shellscript_run.sh prints
           ## "Could not find file ..." and exits 0 when a configmap key is missing, so a typo
           ## leaves a stage a silent no-op that still produces check_results and *_ALL_CHECKED.
-          log=/var/log/skyhook/check-results-agent-operator/shellscript/1.1.1
-          ../check_node.sh kind-worker "cat $log/*.log" "apply checked"
-          ../check_node.sh kind-worker "cat $log/*.log" "config checked"
-          ../check_node.sh kind-worker "cat $log/*.log" "Could not find file" 2 true
+          ../check_node.sh kind-worker "cat /var/log/skyhook/check-results-agent-operator/shellscript/1.1.1/*.log" "apply checked"
+      continueOnError: true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
+          ../check_node.sh kind-worker "cat /var/log/skyhook/check-results-agent-operator/shellscript/1.1.1/*.log" "config checked"
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
+          ## The guard for the same failure from the other side: a missing configmap key makes
+          ## shellscript_run.sh print "Could not find file ..." and exit 0, so this fails if any
+          ## surviving log contains it.
+          ../check_node.sh kind-worker "cat /var/log/skyhook/check-results-agent-operator/shellscript/1.1.1/*.log" "Could not find file" 2 true
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
           ## The check-summary artifacts are what a check stage leaves behind for the next
           ## invocation to read, and nothing else in this suite asserts them. They live in the
           ## flag root rather than under <package>/<version>, unlike step flags.
-          flags=/var/lib/skyhook/check-results-agent-operator/flags
-
+          ##
           ## A check stage that passed writes <stage>_ALL_CHECKED. Both stages are asserted
           ## because the file is per-stage, so covering only one would miss a stage that never
           ## summarized its results.
-          ../check_node.sh kind-worker "ls $flags" "apply-check_ALL_CHECKED"
-          ../check_node.sh kind-worker "ls $flags" "config-check_ALL_CHECKED"
-
+          ../check_node.sh kind-worker "ls /var/lib/skyhook/check-results-agent-operator/flags" "apply-check_ALL_CHECKED"
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
+          ../check_node.sh kind-worker "ls /var/lib/skyhook/check-results-agent-operator/flags" "config-check_ALL_CHECKED"
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
           ## check_results is rewritten by each check stage as "<step path> <True|False>", where
           ## the boolean reports FAILURE, so a passing run records False. The capitalisation
           ## comes from Python's bool repr, and the Go agent hardcodes "True"/"False" to match
           ## rather than formatting a Go bool, which would emit lowercase.
-          ../check_node.sh kind-worker "cat $flags/check_results" "^shellscript_run.sh False$"
-
+          ../check_node.sh kind-worker "cat /var/lib/skyhook/check-results-agent-operator/flags/check_results" "^shellscript_run.sh False$"
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
           ## Guard against the inverse failure: a stage that recorded a failure but still let the
-          ## package report complete would leave True here and is worth failing loudly on. This
-          ## inverted check only means anything because the positive check above gates first --
-          ## on its own it would also pass when check_results does not exist.
-          ../check_node.sh kind-worker "cat $flags/check_results" "True" 2 true
+          ## package report complete would leave True here and is worth failing loudly on. On its
+          ## own this passes when check_results does not exist, so it adds nothing without the
+          ## positive check above, which is what fails the test in that case.
+          ../check_node.sh kind-worker "cat /var/lib/skyhook/check-results-agent-operator/flags/check_results" "True" 2 true
+      continueOnError: true
   - finally:
     - delete:
         file: nodewright.yaml

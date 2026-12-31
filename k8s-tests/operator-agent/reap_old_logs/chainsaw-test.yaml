@@ -26,21 +26,30 @@ spec:
   steps:
   - try:
     - script:
+        ## Every script op in try runs under bash -e: chainsaw's default `sh -c` gates only
+        ## on the last command. The list is declared here and aliased by the ops below.
+        shell: bash
+        shellArgs: &errexit [-euo, pipefail, -c]
         content: |
           ## remove annotation from last run
           ../../../operator/bin/nodewright reset reap-old-logs-agent-operator --confirm 2>/dev/null || true
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## reinstall the debug pod in case it was deleted
           ../setup.sh kind-worker setup
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
           ## clean up from prior runs
           ../check_node.sh kind-worker "rm -rf /var/log/skyhook/reap-old-logs-agent-operator || true" ".*" 2
           ../check_node.sh kind-worker "rm -rf /var/lib/skyhook/reap-old-logs-agent-operator || true" ".*" 2
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## Seed more logs than the agent keeps, so the package has something to reap on its
           ## first attempt. Deliberately not driven by repeated failures: the operator gives a
           ## stage only JOB_BACKOFF_LIMIT+1 attempts, so a test that needs N failed attempts to
@@ -54,20 +63,28 @@ spec:
         file: nodewright.yaml
     - assert:
         file: assert.yaml
+    ## One check per script op, each with continueOnError, so a reaper that keeps the wrong
+    ## count and trims from the wrong end reports both failures rather than only the first.
     - script:
+        shell: bash
+        shellArgs: *errexit
         content: |
-          set -e
           ## 7 seeds plus this attempt's own logs come back down to 5. Counting survivors rather
           ## than naming them keeps this agnostic about which 5: the Python agent ranks by mtime,
           ## where all 7 seeds tie, and the Go agent ranks by the timestamp in the name. ls -rt
           ## lists oldest first, so a failure prints the surviving set rather than just a count.
-          dir=/var/log/skyhook/reap-old-logs-agent-operator/shellscript/1.1.1
-          ../check_node.sh kind-worker "ls -rt $dir/*.log | wc -l" '^5$' 5
+          ../check_node.sh kind-worker "ls -rt /var/log/skyhook/reap-old-logs-agent-operator/shellscript/1.1.1/*.log | wc -l" '^5$' 5
+      continueOnError: true
+    - script:
+        shell: bash
+        shellArgs: *errexit
+        content: |
           ## One attempt writes 4 logs (apply and config, each with its check step) and only the
           ## apply step echoes this, making it the oldest of the four. Finding it in a survivor
           ## pins that the reaper counted from the newest end rather than trimming the wrong
           ## side, which the count alone would pass either way.
-          ../check_node.sh kind-worker "cat $dir/*.log" 'newest' 5
+          ../check_node.sh kind-worker "cat /var/log/skyhook/reap-old-logs-agent-operator/shellscript/1.1.1/*.log" 'newest' 5
+      continueOnError: true
   - finally:
     - delete:
         file: nodewright.yaml
