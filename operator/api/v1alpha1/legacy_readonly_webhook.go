@@ -72,7 +72,15 @@ func legacyDeploymentPolicyReadOnlyError(oldDeploymentPolicy, newDeploymentPolic
 	if oldDeploymentPolicy == nil || !newDeploymentPolicy.GetDeletionTimestamp().IsZero() {
 		return nil
 	}
-	if apiequality.Semantic.DeepEqual(oldDeploymentPolicy.Spec, newDeploymentPolicy.Spec) {
+	// Compare the specs as defaulting leaves them. A policy stored without its strategy
+	// defaults (created with the webhooks off, or before a default existed) would otherwise
+	// read as edited on every update, the mirror's migrated-to stamp included, because the
+	// defaulting webhook fills them in on the new object. Defaulting both sides keeps an
+	// identical re-apply allowed whether or not that webhook ran.
+	oldSpec, newSpec := oldDeploymentPolicy.Spec.DeepCopy(), newDeploymentPolicy.Spec.DeepCopy()
+	oldSpec.applyStrategyDefaults()
+	newSpec.applyStrategyDefaults()
+	if apiequality.Semantic.DeepEqual(*oldSpec, *newSpec) {
 		return nil
 	}
 	return fmt.Errorf(

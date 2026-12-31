@@ -140,6 +140,7 @@ rules:
   verbs:
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - skyhook.nvidia.com

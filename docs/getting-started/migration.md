@@ -52,10 +52,14 @@ On upgrade, a one-way, level-triggered **mirror controller** runs:
 
 - For each legacy `Skyhook`/`DeploymentPolicy`, it creates the equivalent `nodewright.nvidia.com` object,
   stamped `nodewright.nvidia.com/mirrored-from: <legacy-name>`.
-- It is **read-only on your legacy objects** (never writes to them), so GitOps tools see **no drift** on
-  the CRs you still manage.
 - It **backs off** if a `NodeWright` of that name already exists that it did not create (a user/GitOps
   managed object always wins).
+- It **migrates each object once.** As soon as the new object exists, whether the mirror created it or
+  backed off, it stamps the legacy object `nodewright.nvidia.com/migrated-to: <name>` and never acts on
+  it again. See [Migration is one-time](#migration-is-one-time).
+- That annotation is the **only thing it writes to your legacy objects**, apart from removing the
+  pre-rename finalizer from one you delete. Tools that apply your manifests keep an annotation they did
+  not set, so GitOps tools see **no drift** on the CRs you still manage.
 - It **never deletes** a `NodeWright`, even when the legacy object is deleted; once mirrored, the
   `NodeWright` holds live workload state.
 
@@ -92,6 +96,48 @@ Checking migration status: a `Skyhook` is migrated when a `NodeWright` of the sa
 kubectl get nodewrights.nodewright.nvidia.com -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.nodewright\.nvidia\.com/mirrored-from}{"\n"}{end}'
 ```
 
+The mirror is done with a legacy object once it carries the `nodewright.nvidia.com/migrated-to` stamp:
+
+```bash
+kubectl get skyhooks.skyhook.nvidia.com -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.nodewright\.nvidia\.com/migrated-to}{"\n"}{end}'
+```
+
+### Migration is one-time
+
+The mirror never creates or re-syncs the `NodeWright` (or `DeploymentPolicy`) of a legacy object whose
+`nodewright.nvidia.com/migrated-to` stamp names the object itself, and it logs that it skipped the
+object. Deleting a migrated `NodeWright` is final: the mirror does not re-create it from the legacy
+object, after an operator restart either, so you do not have to delete the legacy object first. A legacy
+object is read-only once migrated, so it holds nothing newer to carry over. On upgrade, the mirror stamps
+the legacy objects an earlier operator migrated, so they behave the same.
+
+A stamp that names a different object does not count. It comes with a manifest copied from another
+object (`kubectl get -o yaml`), so the mirror migrates the copy and rewrites the stamp.
+
+To migrate an object again, remove the stamp:
+
+```bash
+kubectl annotate skyhooks.skyhook.nvidia.com <name> nodewright.nvidia.com/migrated-to-
+kubectl annotate deploymentpolicies.skyhook.nvidia.com <name> nodewright.nvidia.com/migrated-to-
+```
+
+The mirror then creates the new object if it is missing. If you deleted it, wait until it is gone before
+you remove the stamp: while its finalizer holds it during the uninstall, the mirror still finds it, stamps
+the legacy object again and creates nothing. If you were early, remove the stamp again.
+
+If the legacy object's generation differs from the one its `NodeWright` was mirrored at, because the
+`Skyhook` was edited while the operator was rolled back to the pre-rename version or was deleted and
+re-created, the mirror re-syncs its own `NodeWright` from the legacy spec instead, replacing any edit made
+to that `NodeWright`'s spec. A re-created `Skyhook` has no stamp, so that happens without anyone removing
+one. The mirror leaves a `NodeWright` it did not create alone. Once the new object is written, it stamps
+the legacy object again. If the
+[package policy](../security/package-policy.md#what-the-policy-covers) refuses the re-sync, the mirror
+logs the refusal and retries with backoff, the legacy object stays unstamped, and the `NodeWright` keeps
+its old spec until an allow rule grants the update.
+
+Anything that drops the annotation or changes it to another name has the same effect as removing it,
+including a sync that replaces the whole object (`kubectl replace`, Argo CD's `Replace=true`).
+
 ---
 
 ## Argo CD (GitOps)
@@ -106,7 +152,8 @@ is separate: it only controls warnings about untracked objects and does not affe
 1. **Upgrade the operator** through its own Argo Application (bump the chart/image). The mirror imports
    your existing `Skyhook`s into `NodeWright`s. At this point the `NodeWright`s exist but are not part of
    any Argo Application (untracked) - Argo neither prunes nor flags them, and your `Skyhook` Application
-   stays in-sync because the mirror never writes to your `Skyhook`s.
+   stays in-sync: the only thing the mirror writes to your `Skyhook`s is the `migrated-to` annotation,
+   and Argo does not diff a field your manifests leave unset.
 
 2. **Rename the CRs in git as a single commit.** For each `Skyhook`, change:
    - `apiVersion: skyhook.nvidia.com/v1alpha1` -> `nodewright.nvidia.com/v1alpha1`
@@ -122,9 +169,12 @@ is separate: it only controls warnings about untracked objects and does not affe
 3. **Sync.** Argo adopts the existing `NodeWright` (in-sync, no re-create) and prunes the `Skyhook`. Once
    the `Skyhook` is gone, the mirror has nothing left to import for it.
 
-**Do not** leave the old `Skyhook` in git after adding the `NodeWright`: in that window both the mirror
-and Argo write the `NodeWright`, and editing it via git could be stomped by the mirror re-importing the
-stale `Skyhook`. Renaming in one commit avoids this entirely.
+**Do not** leave the old `Skyhook` in git after adding the `NodeWright`: a sync that replaces the
+`Skyhook` drops its `migrated-to` stamp, and the mirror then migrates it again, re-creating the
+`NodeWright` if you have since removed it from git. A `Skyhook` that is deleted and re-created from git
+comes back unstamped too, and the mirror can then replace the `NodeWright`'s spec, edits included, with
+the `Skyhook`'s (see [Migration is one-time](#migration-is-one-time)). Renaming in one commit avoids this
+entirely.
 
 If you keep CRDs in a separate Argo Application: during the transition it should track both CRDs. The
 operator Helm chart ships both groups' CRDs and RBAC, so an operator upgrade installs the
@@ -441,12 +491,17 @@ the agent skips an already-completed interrupt). Per-node state is migrated and 
 cleaned up, so packages are not re-run; still upgrade against idle, `complete` Skyhooks as required by the
 prerequisite above.
 
-**Does the operator write to my `Skyhook` objects?** No. The mirror is read-only on the source, so GitOps
-tools see no drift. "Migrated" is derived from the existence of the stamped `NodeWright`.
+**Does the operator write to my `Skyhook` objects?** Only one annotation. Once the `NodeWright` exists,
+the mirror adds `nodewright.nvidia.com/migrated-to` (see [Migration is one-time](#migration-is-one-time))
+and writes nothing else, apart from removing the pre-rename finalizer from a `Skyhook` you delete. GitOps
+tools keep an annotation they did not set, so they see no drift.
 
 **What if I create a new `Skyhook` after upgrading?** It still works (the CRD is served during the
 transition) and gets mirrored, but you will get a deprecation warning. Prefer creating `NodeWright`
-directly.
+directly. If you copied the manifest from a cluster (`kubectl get -o yaml`), delete its
+`nodewright.nvidia.com/migrated-to` annotation first: under the same name it marks the new `Skyhook` as
+already migrated, and the mirror skips it and logs that it did (see
+[Migration is one-time](#migration-is-one-time)).
 
 **Can I roll the operator back?** Yes, within the rollback window. The operator keeps the legacy node
 state, package pods, and `Skyhook` CRs during the transition, so rolling back to a version that reconciles
@@ -454,6 +509,19 @@ state, package pods, and `Skyhook` CRs during the transition, so rolling back to
 (default 24h; see [Rollback window](#rollback-window-legacy_cleanup_delay)), after which a rolled-back
 operator sees fresh nodes and re-applies packages; and deleting the `Skyhook`s, which strands the
 `NodeWright`s. Keep the `Skyhook`s (and raise `LEGACY_CLEANUP_DELAY`) until you are confident.
+
+When you upgrade again after a rollback, the operator cannot tell which copy of an object you want, so it
+is up to you to make each `NodeWright` match what you want. Three cases need you:
+
+- **You edited a `Skyhook`'s spec while rolled back.** Remove its `migrated-to` stamp before you upgrade
+  again, so the upgraded operator re-syncs the `NodeWright` from the edited spec instead of starting from
+  the old one (see [Migration is one-time](#migration-is-one-time)). That reaches only a `NodeWright` the
+  mirror created; make the edit on a `NodeWright` you manage yourself.
+- **You paused or disabled a `Skyhook` while rolled back.** That is not carried over. Pause or disable the
+  `NodeWright` after you upgrade.
+- **You deleted a `NodeWright` before the rollback.** An older operator that runs the migration mirror
+  ignores the stamp and re-creates the `NodeWright` from its `Skyhook`. Delete it again after you upgrade,
+  and delete the `Skyhook` too (see [Safe deletion ordering](#safe-deletion-ordering)).
 
 Pass the target revision explicitly: `helm rollback <release> <revision> -n <namespace> --wait`. With no
 revision, `helm rollback` targets the previous *deployed* revision, which after a failed attempt is the

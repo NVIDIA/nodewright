@@ -66,6 +66,112 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+var _ = Describe("Ready with pending package config", func() {
+	type scenario struct {
+		data                                    string
+		paused, uninstalled, reset, gone, empty bool
+		reads                                   int
+	}
+	DescribeTable("refreshes the condition before resetting nodes", func(tc scenario, want metav1.ConditionStatus) {
+		pkg := v1alpha1.Package{
+			PackageRef: v1alpha1.PackageRef{Name: "driver", Version: "1.0.0"},
+			Image:      "example/driver",
+			ConfigMap:  map[string]string{"config.sh": tc.data},
+		}
+		if tc.uninstalled {
+			pkg.Uninstall = &v1alpha1.Uninstall{Enabled: true, Apply: true}
+		}
+		nw := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{Name: "config-edit", Generation: 2},
+			Spec:       v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{pkg.Name: pkg}},
+		}
+		if tc.paused {
+			nw.Annotations = map[string]string{v1alpha1.METADATA_PREFIX + "/pause": "true"}
+		}
+		nw.Status.Status = v1alpha1.StatusComplete
+		nw.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: 1, Reason: "NodesConverged"}}
+		ns := v1alpha1.NodeState{}
+		if !tc.uninstalled {
+			ns.Upsert(pkg.PackageRef, pkg.Image, v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")
+		}
+		raw, err := json.Marshal(ns)
+		Expect(err).NotTo(HaveOccurred())
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", Annotations: map[string]string{nodeStateAnnotationKey(nw.Name): string(raw)}}}
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: packageConfigMapName(nw.Name, pkg.Name, pkg.Version), Namespace: opts.Namespace},
+			Data:       map[string]string{"config.sh": "old"},
+		}
+		scheme := k8sClient.Scheme()
+		c := newFakeClientBuilder().WithScheme(scheme).WithObjects(nw, node, cm).
+			WithStatusSubresource(nw, node).Build()
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(10), opts)
+		Expect(err).NotTo(HaveOccurred())
+		nodes := &corev1.NodeList{}
+		if !tc.empty {
+			nodes.Items = append(nodes.Items, *node)
+		}
+		cs, err := BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{*nw}}, nodes, &v1alpha1.DeploymentPolicyList{})
+		Expect(err).NotTo(HaveOccurred())
+		skyhook := cs.skyhooks[0]
+		Expect(skyhook.IsComplete()).To(BeTrue())
+		if tc.reset {
+			// The ConfigMap has caught up, but the node snapshot predates the reset.
+			ns.Upsert(pkg.PackageRef, pkg.Image, v1alpha1.StateInProgress, v1alpha1.StageConfig, 0, "")
+			raw, err := json.Marshal(ns)
+			Expect(err).NotTo(HaveOccurred())
+			node = node.DeepCopy()
+			node.Annotations[nodeStateAnnotationKey(nw.Name)] = string(raw)
+		}
+		live := newFakeClientBuilder().WithScheme(scheme)
+		if !tc.gone {
+			live.WithObjects(node)
+		}
+		reads := 0
+		r.uncached = interceptor.NewClient(live.Build(), interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*metav1.PartialObjectMetadata); ok {
+					reads++
+					Expect(key.Name).To(Equal(node.Name))
+					deadline, ok := ctx.Deadline()
+					Expect(ok).To(BeTrue())
+					Expect(time.Until(deadline)).To(BeNumerically("<=", readyNodeReadTimeout))
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		Expect(r.refreshSkyhookConditions(ctx, cs, skyhook)).To(Succeed())
+		Expect(reads).To(Equal(tc.reads))
+		Expect(skyhook.IsComplete()).To(BeTrue())
+
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(nw), nw)).To(Succeed())
+		for _, conditionType := range []string{"Ready", v1alpha1.METADATA_PREFIX + "/Ready"} {
+			ready := meta.FindStatusCondition(nw.Status.Conditions, conditionType)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.ObservedGeneration).To(Equal(nw.Generation))
+			Expect(ready.Status).To(Equal(want))
+			if want == metav1.ConditionFalse {
+				Expect(ready.Reason).To(Equal(wrapper.SkyhookReadyConditionReason(v1alpha1.StatusInProgress)))
+			}
+		}
+		Expect(nw.Status.Status).To(Equal(v1alpha1.StatusComplete))
+		transition := meta.FindStatusCondition(nw.Status.Conditions, wrapper.LegacySkyhookConditionTransition)
+		Expect(transition).NotTo(BeNil())
+		if tc.paused {
+			Expect(transition.Status).To(Equal(metav1.ConditionFalse))
+		} else {
+			Expect(transition.Status).To(Equal(metav1.ConditionTrue))
+		}
+	},
+		Entry("after a config-only edit", scenario{data: "new"}, metav1.ConditionFalse),
+		Entry("after a config-only edit while paused", scenario{data: "new", paused: true}, metav1.ConditionFalse),
+		Entry("after uninstall on every node", scenario{data: "new", uninstalled: true}, metav1.ConditionTrue),
+		Entry("with a stale node snapshot after reset", scenario{data: "old", reset: true, reads: 1}, metav1.ConditionFalse),
+		Entry("when the selected node disappeared", scenario{data: "old", gone: true, reads: 1}, metav1.ConditionFalse),
+		Entry("with no nodes selected", scenario{data: "old", empty: true}, metav1.ConditionTrue),
+		Entry("with matching config", scenario{data: "old", reads: 1}, metav1.ConditionTrue),
+	)
+})
+
 var _ = Describe("Dependency graph validation for existing NodeWrights", func() {
 	var r *SkyhookReconciler
 	var c client.Client
@@ -6442,6 +6548,79 @@ var _ = Describe("HandleMigrations status persistence", func() {
 		Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, persisted)).To(Succeed())
 		Expect(persisted.Status.Status).To(Equal(v1alpha1.StatusInProgress), "the status write must not carry the stale snapshot over a concurrent write")
 		Expect(persisted.Annotations).To(HaveKeyWithValue(v1alpha1.METADATA_PREFIX+"/version", version.VERSION))
+	})
+})
+
+var _ = Describe("HandleMigrations with an existing over-long NodeWright", func() {
+	It("does not block reconciliation of another NodeWright", func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(skyhookv1.AddToScheme(scheme)).To(Succeed())
+
+		legacy := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        strings.Repeat("a", v1alpha1.MaxNodeWrightNameLength+1),
+				Generation:  1,
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version": version.VERSION},
+			},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "legacy"}},
+				Packages: v1alpha1.Packages{
+					"pkg-a": {PackageRef: v1alpha1.PackageRef{Name: "pkg-a", Version: "1.0.0"}, Image: "example/a"},
+				},
+			},
+		}
+		healthy := &v1alpha1.NodeWright{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "healthy-neighbor",
+				Generation:  1,
+				Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version": version.VERSION},
+			},
+			Spec: v1alpha1.NodeWrightSpec{
+				NodeSelector: metav1.LabelSelector{MatchLabels: map[string]string{"pool": "healthy"}},
+				Packages: v1alpha1.Packages{
+					"pkg-a": {PackageRef: v1alpha1.PackageRef{Name: "pkg-a", Version: "1.0.0"}, Image: "example/a"},
+				},
+			},
+		}
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name:        "healthy-node",
+			Labels:      map[string]string{"pool": "healthy"},
+			Annotations: map[string]string{v1alpha1.METADATA_PREFIX + "/version_" + healthy.Name: version.VERSION},
+		}}
+
+		c := newFakeClientBuilder().WithScheme(scheme).WithObjects(legacy, healthy, node).
+			WithStatusSubresource(&v1alpha1.NodeWright{}, &corev1.Node{}).
+			WithIndex(&corev1.Pod{}, fieldSelectorNodeName, indexPodByNodeName).
+			Build()
+		opts := SkyhookOperatorOptions{
+			Namespace:            "default",
+			MaxInterval:          10 * time.Minute,
+			CopyDirRoot:          "/var/lib/skyhook",
+			RuntimeRequiredTaint: "nodewright.nvidia.com=runtime-required:NoSchedule",
+			AgentImage:           "ghcr.io/nvidia/nodewright/agent:latest",
+			LegacyCleanupDelay:   24 * time.Hour,
+			JobOperatorOptions: JobOperatorOptions{
+				JobTTLSucceeded: time.Hour,
+				JobTTLFailed:    24 * time.Hour,
+				JobStageTimeout: time.Hour,
+				JobBackoffLimit: 3,
+			},
+		}
+		r, err := NewSkyhookReconciler(scheme, c, c, events.NewFakeRecorder(100), opts)
+		Expect(err).ToNot(HaveOccurred())
+
+		for range 12 {
+			_, err := r.Reconcile(ctx, globalReconcileKey)
+			Expect(err).ToNot(HaveOccurred())
+		}
+
+		jobs := &batchv1.JobList{}
+		Expect(c.List(ctx, jobs)).To(Succeed())
+		Expect(jobs.Items).ToNot(BeEmpty(), "the healthy NodeWright must still be reconciled")
+		Expect(jobs.Items[0].Labels[nameLabel]).To(Equal(healthy.Name))
 	})
 })
 
