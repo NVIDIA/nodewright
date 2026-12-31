@@ -260,8 +260,8 @@ watch-tests: ## watch unit tests and auto run on changes.
 	$(GINKGO) watch $(GOFLAGS) -p -vv ./...
 
 .PHONY: unit-test
-unit-tests: reporting manifests generate envtest ginkgo helm kill ## Run unit tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" HELM="$(HELM)" $(GINKGO) $(GOFLAGS) --cover --coverprofile=unit.coverprofile --output-dir=$(REPORTING) -vv --trace --junit-report=$(REPORTING)/unit.xml --keep-going --timeout=180s ./...
+unit-tests: reporting manifests generate envtest ginkgo helm kustomize kill ## Run unit tests.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" HELM="$(HELM)" KUSTOMIZE="$(KUSTOMIZE)" $(GINKGO) $(GOFLAGS) --cover --coverprofile=unit.coverprofile --output-dir=$(REPORTING) -vv --trace --junit-report=$(REPORTING)/unit.xml --keep-going --timeout=180s ./...
 
 ## exec time is for things like scripts and commands, if we new more of these, might want to switch to a config file
 ## https://kyverno.github.io/chainsaw/latest/reference/commands/chainsaw_test/
@@ -427,7 +427,7 @@ migration-test: helm push-local-image ## Run the Skyhook->NodeWright upgrade mig
 	LOCAL_OPERATOR_IMG=$(LOCAL_OPERATOR_IMG) HELM=$(HELM) KUBECTL=$(KUBECTL) \
 		../k8s-tests/migration/run.sh
 
-deployment-policy-tests: chainsaw install ensure-test-symlinks prepare-metrics-test-access ## Run all deployment policy E2E tests (requires 15-node cluster).
+deployment-policy-tests: chainsaw install build-cli prepare-metrics-test-access ## Run all deployment policy E2E tests (requires 15-node cluster).
 	## requires a 15-node cluster to be running with access
 	## use 'make create-deployment-policy-cluster' to create the cluster
 	$(MAKE) run

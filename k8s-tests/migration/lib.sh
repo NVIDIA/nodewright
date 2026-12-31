@@ -27,6 +27,9 @@ NAMESPACE="${NAMESPACE:-skyhook}"
 RELEASE="${RELEASE:-nodewright-operator}"
 TEST_NAME="${TEST_NAME:-migration-upgrade-test}"
 HOLD_NAME="${HOLD_NAME:-migration-hold-test}"
+# Not overridable: deploymentpolicy.yaml carries this name.
+# shellcheck disable=SC2034  # consumed by run.sh, which sources this file
+POLICY_NAME="migration-upgrade-policy"
 TEST_NODE="${TEST_NODE:-kind-worker}"
 OLD_CHART_TAG="${OLD_CHART_TAG:-chart/v0.17.1}"
 
@@ -194,6 +197,16 @@ on_node() {
 nodewright_annotation() {
 	$KUBECTL get nodewright "$1" -o json \
 		| jq -r --arg k "$2" '.metadata.annotations[$k] // ""'
+}
+
+# names_itself <resource> <name> <annotation-key>
+#
+# True once the object exists and the annotation's value is the object's own name. The
+# mirror stamps both sides that way: mirrored-from on the new object, migrated-to on the
+# legacy one.
+names_itself() {
+	$KUBECTL get "$1" "$2" -o json \
+		| jq -e --arg k "$3" --arg n "$2" '.metadata.annotations[$k] == $n' >/dev/null
 }
 
 # restart_operator <why>

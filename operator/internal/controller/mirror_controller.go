@@ -23,14 +23,20 @@
 // The mirror controller is the migration bridge from the legacy
 // skyhook.nvidia.com API group to the new nodewright.nvidia.com group. It
 // watches the legacy Skyhook and DeploymentPolicy objects and, one-way only
-// (legacy -> new), ensures an equivalent object exists in the new group built
-// via the api/v1alpha1 converters.
+// (legacy -> new), creates an equivalent object in the new group built via the
+// api/v1alpha1 converters.
+//
+// Migration is one-time per legacy object: once the target exists, the mirror
+// stamps the legacy object and never acts on it again, so deleting the target is
+// final. A legacy object is frozen after migration, so there is nothing later to
+// carry over.
 //
 // It is level-triggered and idempotent and holds no reconciler-owned state:
 // every decision is re-derived from the legacy object, the target object, and
-// the bookkeeping annotations stamped on the target. The informer delivers a
-// Create event for every pre-existing legacy object on startup, so this watch
-// performs the bulk import automatically with no separate one-shot.
+// the bookkeeping annotations stamped on both. The informer delivers a Create
+// event for every pre-existing legacy object on startup, so this watch performs
+// the bulk import, and stamps objects migrated before the stamp existed, with no
+// separate one-shot.
 //
 // Two small reconcilers (one per kind) share a generic core rather than one
 // type-erased reconciler. The shared logic is identical, but Skyhook->NodeWright
@@ -45,18 +51,20 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	nwv1 "github.com/NVIDIA/nodewright/operator/api/nodewright/v1alpha1"
 	skyhookv1 "github.com/NVIDIA/nodewright/operator/api/v1alpha1"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -73,6 +81,17 @@ const (
 	// the current legacy generation to decide whether a spec re-sync is needed, so
 	// steady-state informer resyncs do no writes.
 	MirroredGenerationAnnotation = nwv1.METADATA_PREFIX + "/mirrored-generation"
+	// MigratedToAnnotation marks a legacy object the mirror is done with: its
+	// same-name target exists, whether the mirror created it or found it. Its value
+	// is the target's name, which is the legacy object's own. The mirror never acts
+	// on a legacy object stamped with its own name; removing the stamp makes the
+	// mirror migrate the object again. A stamp naming another object came with a
+	// manifest copied from that object, so it does not count.
+	MigratedToAnnotation = nwv1.METADATA_PREFIX + "/migrated-to"
+
+	// mirrorCreateRaceRequeue is how long the mirror waits before looking again at a
+	// target its create found already present but its cache did not yet hold.
+	mirrorCreateRaceRequeue = time.Second
 
 	// legacySkyhookFinalizer is the finalizer the pre-rename operator stamped on
 	// every skyhook.nvidia.com Skyhook. The post-rename operator only manages a
@@ -96,11 +115,11 @@ var preservedTargetAnnotations = []string{
 	legacyMigratedAtAnnotation,
 }
 
-// mirrorTriggerPredicate fires the mirror on create, spec (generation) changes, and
-// the transition into deletion. GenerationChangedPredicate alone swallows the
-// deletionTimestamp-setting update (that update does not bump generation), which
-// would leave the deletion branch unreachable and strand the legacy finalizer the
-// mirror must remove.
+// mirrorTriggerPredicate fires the mirror on create, spec (generation) changes, the
+// transition into deletion, and loss of the migrated-to stamp (removed, or rewritten
+// to another name). Neither of the last two bumps generation, so
+// GenerationChangedPredicate alone would strand the legacy finalizer the mirror must
+// remove and ignore a request to migrate again.
 func mirrorTriggerPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -108,36 +127,14 @@ func mirrorTriggerPredicate() predicate.Predicate {
 				return false
 			}
 			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() ||
-				!e.ObjectNew.GetDeletionTimestamp().IsZero()
+				!e.ObjectNew.GetDeletionTimestamp().IsZero() ||
+				(isMigrated(e.ObjectOld) && !isMigrated(e.ObjectNew))
 		},
 	}
 }
 
-// targetDeletionPredicate re-enqueues only when a mirrored target is deleted. The
-// mirror also watches its target kind because the legacy source watch alone cannot
-// recover from an out-of-band target deletion: once migrated, the legacy object is
-// frozen read-only, so its generation never changes again and the source watch would
-// never re-fire, leaving only a controller restart to rebuild the bridge. Target
-// creates and updates are ignored: they are either the mirror's own writes or
-// intentional edits to the writable NodeWright source of truth, and reconcileMirror's
-// generation short-circuit already leaves those untouched.
-func targetDeletionPredicate() predicate.Predicate {
-	return predicate.Funcs{
-		CreateFunc:  func(event.CreateEvent) bool { return false },
-		UpdateFunc:  func(event.UpdateEvent) bool { return false },
-		DeleteFunc:  func(event.DeleteEvent) bool { return true },
-		GenericFunc: func(event.GenericEvent) bool { return false },
-	}
-}
-
-// enqueueMirrorSourceForTarget maps a mirrored target object back to the reconcile
-// request keyed by its own NamespacedName. The mirror keeps target and source under
-// the same name (and namespace), so the request routes straight to the reconciler
-// that owns the bridge for that object.
-func enqueueMirrorSourceForTarget(_ context.Context, obj client.Object) []reconcile.Request {
-	return []reconcile.Request{{
-		NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()},
-	}}
+func isMigrated(legacy client.Object) bool {
+	return legacy.GetAnnotations()[MigratedToAnnotation] == legacy.GetName()
 }
 
 //+kubebuilder:rbac:groups=nodewright.nvidia.com,resources=nodewrights,verbs=get;list;watch;create;update;patch;delete
@@ -145,10 +142,12 @@ func enqueueMirrorSourceForTarget(_ context.Context, obj client.Object) []reconc
 //+kubebuilder:rbac:groups=nodewright.nvidia.com,resources=nodewrights/finalizers,verbs=update
 //+kubebuilder:rbac:groups=nodewright.nvidia.com,resources=deploymentpolicies,verbs=get;list;watch;create;update;patch
 //+kubebuilder:rbac:groups=nodewright.nvidia.com,resources=deploymentpolicies/status,verbs=get;update;patch
+//+kubebuilder:rbac:groups=skyhook.nvidia.com,resources=deploymentpolicies,verbs=get;list;watch;patch
 
 // SkyhookMirrorReconciler mirrors legacy Skyhook objects into NodeWright objects.
 type SkyhookMirrorReconciler struct {
-	Client client.Client
+	Client   client.Client
+	Recorder events.EventRecorder
 }
 
 func (r *SkyhookMirrorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -158,18 +157,34 @@ func (r *SkyhookMirrorReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return reconcileMirror(ctx, r.Client, req.NamespacedName, "Skyhook", "NodeWright", legacySkyhookFinalizer, legacy, target,
 		func() error { return skyhookv1.Convert_Skyhook_To_NodeWright(legacy, target) },
 		func() { target.Spec = nwv1.NodeWrightSpec{} },
+		func() bool { return r.refuseLongName(ctx, legacy) },
 	)
+}
+
+// refuseLongName reports whether legacy has a name the NodeWright webhook refuses,
+// and says so in a Warning event. A name cannot change, so the caller must not retry.
+func (r *SkyhookMirrorReconciler) refuseLongName(ctx context.Context, legacy *skyhookv1.Skyhook) bool {
+	if len(legacy.Name) <= nwv1.MaxNodeWrightNameLength {
+		return false
+	}
+	log.FromContext(ctx).Info("not migrating legacy Skyhook: its name is too long for a NodeWright",
+		"name", legacy.Name, "limit", nwv1.MaxNodeWrightNameLength)
+	r.Recorder.Eventf(legacy, nil, corev1.EventTypeWarning, "NameTooLong", "Migrate",
+		"Not migrated: the name has %d characters and NodeWright names are limited to %d. Create a NodeWright with a shorter name and the same spec, paused or disabled if this Skyhook is. Its packages and interrupts, reboots included, run again.",
+		len(legacy.Name), nwv1.MaxNodeWrightNameLength)
+	return true
 }
 
 func (r *SkyhookMirrorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Client == nil {
 		r.Client = mgr.GetClient()
 	}
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorder("skyhook-mirror")
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("skyhook-mirror").
 		For(&skyhookv1.Skyhook{}, builder.WithPredicates(mirrorTriggerPredicate())).
-		Watches(&nwv1.NodeWright{}, handler.EnqueueRequestsFromMapFunc(enqueueMirrorSourceForTarget),
-			builder.WithPredicates(targetDeletionPredicate())).
 		Complete(r)
 }
 
@@ -188,6 +203,7 @@ func (r *DeploymentPolicyMirrorReconciler) Reconcile(ctx context.Context, req ct
 	return reconcileMirror(ctx, r.Client, req.NamespacedName, "DeploymentPolicy", "DeploymentPolicy", "", legacy, target,
 		func() error { return skyhookv1.Convert_DeploymentPolicy_To_NodeWright(legacy, target) },
 		func() { target.Spec = nwv1.DeploymentPolicySpec{} },
+		func() bool { return false },
 	)
 }
 
@@ -198,8 +214,6 @@ func (r *DeploymentPolicyMirrorReconciler) SetupWithManager(mgr ctrl.Manager) er
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("deploymentpolicy-mirror").
 		For(&skyhookv1.DeploymentPolicy{}, builder.WithPredicates(mirrorTriggerPredicate())).
-		Watches(&nwv1.DeploymentPolicy{}, handler.EnqueueRequestsFromMapFunc(enqueueMirrorSourceForTarget),
-			builder.WithPredicates(targetDeletionPredicate())).
 		Complete(r)
 }
 
@@ -207,7 +221,9 @@ func (r *DeploymentPolicyMirrorReconciler) SetupWithManager(mgr ctrl.Manager) er
 // are caller-owned destination objects (so Convert can write directly into
 // target). convert builds the desired target from the freshly-fetched legacy
 // object; resetTargetSpec zeroes the target spec before a re-sync so the
-// converter's overwrite does not leave stale sub-fields behind.
+// converter's overwrite does not leave stale sub-fields behind. refuseCreate
+// reports whether a missing target can never be created, which leaves the legacy
+// object unstamped and is not retried.
 func reconcileMirror(
 	ctx context.Context,
 	c client.Client,
@@ -216,6 +232,7 @@ func reconcileMirror(
 	legacy, target client.Object,
 	convert func() error,
 	resetTargetSpec func(),
+	refuseCreate func() bool,
 ) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("legacyKind", legacyKind, "name", key.Name)
 
@@ -247,27 +264,40 @@ func reconcileMirror(
 		return ctrl.Result{}, nil
 	}
 
-	// 3. Build the desired target from the legacy object via the converter.
+	// 3. Already migrated: re-creating a deleted target from the frozen legacy spec
+	// would undo a deliberate delete and bring back packages someone removed.
+	if isMigrated(legacy) {
+		logger.Info("legacy object is already migrated; remove the annotation to migrate it again",
+			"annotation", MigratedToAnnotation)
+		return ctrl.Result{}, nil
+	}
+
+	// 4. Build the desired target from the legacy object via the converter.
 	if err := convert(); err != nil {
 		return ctrl.Result{}, fmt.Errorf("converting legacy %s %s: %w", legacyKind, key.Name, err)
 	}
 
-	// 4. Inspect the existing target.
+	// 5. Inspect the existing target. Every branch that leaves a target in place
+	// stamps the legacy object last, so a failed write is retried rather than leaving
+	// a stamped legacy object with no target.
 	existing := target.DeepCopyObject().(client.Object)
 	getErr := c.Get(ctx, key, existing)
 	switch {
 	case apierrors.IsNotFound(getErr):
+		if refuseCreate() {
+			return ctrl.Result{}, nil
+		}
 		stampMirror(target, key.Name, legacy.GetGeneration())
 		if err := c.Create(ctx, target); err != nil {
-			// A racing create (informer hasn't observed our own write yet) is benign;
-			// the next reconcile converges.
+			// The cache has not seen a target that exists yet. Look again once it has,
+			// to learn whose target it is before stamping.
 			if apierrors.IsAlreadyExists(err) {
-				return ctrl.Result{}, nil
+				return ctrl.Result{RequeueAfter: mirrorCreateRaceRequeue}, nil
 			}
 			return ctrl.Result{}, fmt.Errorf("creating mirrored %s %s: %w", targetKind, key.Name, err)
 		}
 		logger.Info("created mirrored target", "targetKind", targetKind)
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, stampMigrated(ctx, c, legacy, legacyKind)
 
 	case getErr != nil:
 		return ctrl.Result{}, fmt.Errorf("getting mirrored %s %s: %w", targetKind, key.Name, getErr)
@@ -275,18 +305,19 @@ func reconcileMirror(
 
 	// Found. Back off unless the target is mirror-owned for THIS legacy object.
 	// A user/Argo-managed target (no stamp, or a stamp naming a different source)
-	// is authoritative; the mirror never modifies it.
+	// is authoritative; the mirror never modifies it. The legacy object is stamped
+	// anyway, so deleting that target later does not hand its name to the legacy spec.
 	ann := existing.GetAnnotations()
 	if ann[MirroredFromAnnotation] != key.Name {
 		logger.Info("target exists but is not mirror-owned; backing off",
 			"targetKind", targetKind, "mirroredFrom", ann[MirroredFromAnnotation])
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, stampMigrated(ctx, c, legacy, legacyKind)
 	}
 
 	// Mirror-owned and the generation stamp matches the current legacy generation:
-	// steady state, nothing to write.
+	// the target is in sync, so only the legacy stamp may be missing.
 	if ann[MirroredGenerationAnnotation] == strconv.FormatInt(legacy.GetGeneration(), 10) {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, stampMigrated(ctx, c, legacy, legacyKind)
 	}
 
 	// Mirror-owned but the legacy spec advanced: re-sync the spec, labels, and
@@ -302,10 +333,29 @@ func reconcileMirror(
 		return ctrl.Result{}, fmt.Errorf("updating mirrored %s %s: %w", targetKind, key.Name, err)
 	}
 	logger.Info("updated mirrored target", "targetKind", targetKind, "generation", legacy.GetGeneration())
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, stampMigrated(ctx, c, legacy, legacyKind)
 }
 
-// stampMirror writes the mirror bookkeeping annotations onto a fresh target.
+// stampMigrated marks the legacy object as migrated. The patch carries the
+// resourceVersion that was read, so a same-name object created since the read is
+// refused with a conflict instead of stamped, and is judged on its own on the retry.
+func stampMigrated(ctx context.Context, c client.Client, legacy client.Object, legacyKind string) error {
+	patch := client.MergeFromWithOptions(legacy.DeepCopyObject().(client.Object), client.MergeFromWithOptimisticLock{})
+	ann := legacy.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[MigratedToAnnotation] = legacy.GetName()
+	legacy.SetAnnotations(ann)
+	if err := c.Patch(ctx, legacy, patch); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("stamping legacy %s %s as migrated: %w", legacyKind, legacy.GetName(), err)
+	}
+	return nil
+}
+
+// stampMirror writes the mirror bookkeeping annotations onto a fresh target. It
+// drops the legacy object's migrated-to stamp, which the converter copies along
+// with every other annotation and which means nothing on a target.
 func stampMirror(target client.Object, legacyName string, legacyGeneration int64) {
 	ann := target.GetAnnotations()
 	if ann == nil {
@@ -313,6 +363,7 @@ func stampMirror(target client.Object, legacyName string, legacyGeneration int64
 	}
 	ann[MirroredFromAnnotation] = legacyName
 	ann[MirroredGenerationAnnotation] = strconv.FormatInt(legacyGeneration, 10)
+	delete(ann, MigratedToAnnotation)
 	target.SetAnnotations(ann)
 }
 

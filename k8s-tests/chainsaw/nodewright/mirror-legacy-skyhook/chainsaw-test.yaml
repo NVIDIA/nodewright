@@ -38,12 +38,14 @@ spec:
         format: yaml
   steps:
   - name: mirror
-    description: Applying a legacy Skyhook makes the mirror controller create an equivalent NodeWright.
+    description: Applying a legacy Skyhook makes the mirror controller create an equivalent NodeWright, then stamp the Skyhook as migrated.
     try:
     - apply:
         file: skyhook.yaml
     - assert:
         file: assert-nodewright.yaml
+    - assert:
+        file: assert-skyhook-stamped.yaml
     finally:
     ## Delete the legacy source first so the mirror stops reconciling, then the
     ## mirrored NodeWright. The mirror never deletes its target, so it must be

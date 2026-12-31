@@ -57,20 +57,7 @@ func (r *DeploymentPolicyWebhook) Default(ctx context.Context, deploymentPolicy 
 
 	logf.FromContext(ctx).Info(DefaultCompartmentName, "name", deploymentPolicy.Name)
 
-	// Apply defaults to the default strategy
-	if deploymentPolicy.Spec.Default.Strategy != nil {
-		deploymentPolicy.Spec.Default.Strategy.Default()
-	}
-
-	// Apply defaults to compartment strategies
-	for i := range deploymentPolicy.Spec.Compartments {
-		compartment := &deploymentPolicy.Spec.Compartments[i]
-
-		// Apply defaults to compartment strategy
-		if compartment.Strategy != nil {
-			compartment.Strategy.Default()
-		}
-	}
+	deploymentPolicy.Spec.applyStrategyDefaults()
 
 	return nil
 }
