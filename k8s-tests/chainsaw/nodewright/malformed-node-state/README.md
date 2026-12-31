@@ -21,7 +21,7 @@ Two controller changes make this work:
    and a message listing them. The condition is **stage-agnostic** —
    malformed state affects install, upgrade, uninstall, and finalizer
    decisions, so it deserves its own signal rather than being folded into
-   `UninstallFailed`. Node names are listed in full so the affected nodes
+   `UninstallFailed`. Up to five node names are listed in full so the affected nodes
    can be identified directly.
 
 ## Test Scenario
@@ -46,6 +46,6 @@ No uninstall is required — that's the point of the dedicated condition.
 
 - `NewSkyhookNodeOnly` tolerates malformed state annotations — reconcile
   proceeds far enough to surface the problem instead of dead-looping
-- `UpdateNodeStateMalformedCondition` lists every affected node
+- `UpdateNodeStateMalformedCondition` lists up to five affected nodes in full
 - Full node names: node names longer than 10 characters appear in full,
   without truncation
