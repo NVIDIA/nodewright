@@ -58,7 +58,7 @@ spec:
       Overwrite the node's nodeState annotation with malformed JSON. The
       NodeStateMalformed condition (stage-agnostic — not tied to uninstall)
       is set with the list of affected node names. Node names longer than
-      10 characters are truncated to the first 10 chars plus "...".
+      10 characters are listed in full, without truncation.
     try:
     - script:
         content: |

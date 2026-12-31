@@ -22,6 +22,7 @@ kind: DeploymentPolicy
 metadata:
   name: linear-ramp-policy
 spec:
+  resetBatchStateOnCompletion: true
   default:
     budget:
       percent: 100
