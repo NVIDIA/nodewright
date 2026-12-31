@@ -17,6 +17,7 @@ The CLI tests require:
 | [lifecycle](./lifecycle/) | Pause, resume, disable, and enable commands |
 | [node](./node/) | Node list, status, ignore, unignore, and reset commands |
 | [package](./package/) | Package status, logs, and rerun commands |
+| [interrupt-pending](./interrupt-pending/) | Check when `package rerun` and `update-state` set or clear `interruptPending` for packages with and without a service interrupt |
 | [reset](./reset/) | NodeWright reset command |
 | [deployment-policy](./deployment-policy/) | Deployment policy batch state reset command |
 
