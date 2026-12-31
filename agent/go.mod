@@ -3,7 +3,7 @@ module github.com/NVIDIA/nodewright/agent
 go 1.27.5
 
 require (
-	github.com/onsi/ginkgo/v2 v2.40.4
+	github.com/onsi/ginkgo/v2 v2.41.0
 	github.com/onsi/gomega v1.47.6
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/stretchr/testify v1.12.1
@@ -14,7 +14,7 @@ require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
+	github.com/google/pprof v0.0.0-20261226191747-6a9d7e0fa8d5 // indirect
 	github.com/stretchr/objx v0.9.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/mod v0.44.0 // indirect
