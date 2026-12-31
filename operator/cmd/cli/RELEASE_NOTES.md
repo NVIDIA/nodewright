@@ -5,7 +5,7 @@ For the full commit-level log see CHANGELOG.md.
 
 ## Unreleased
 
-This release is mostly about how the CLI is packaged: the binary itself carries a small fix to `reset` and two new `node status` columns. Windows downloads now use `.tar.gz` in place of `.zip`.
+The CLI now reports the operator's Status for each NodeWright on a node. This release also adds node-level columns to `node status`, fixes `reset` and changes how the CLI is packaged. Windows downloads now use `.tar.gz` in place of `.zip`.
 
 ### Added
 
@@ -13,6 +13,19 @@ This release is mostly about how the CLI is packaged: the binary itself carries 
 
 - **The CLI is published as a signed OCI artifact at `ghcr.io/nvidia/nodewright/cli:<version>`.** `oras pull --platform <os>/<arch>` downloads the same `nodewright_<version>_<os>_<arch>.tar.gz` as GitHub Releases. Rename `nodewright` to `kubectl-nodewright` after extraction (keep the `.exe` suffix on Windows). Scripts that expect `kubectl-nodewright.tar.gz` from earlier release candidates need to use the new name. Catalogs can identify the CLI via `com.nvidia.artifact.type` and locate the executable via `com.nvidia.binary.path`. The signed index carries SLSA provenance. Each platform has a signature, a CycloneDX SBOM and an OpenVEX document. The same artifact is staged to NGC.
 - **An install script, `scripts/install-cli.sh`, for Linux and macOS.** `curl -sSfL https://raw.githubusercontent.com/NVIDIA/nodewright/main/scripts/install-cli.sh | sh` installs the newest stable release into `~/.local/bin`; pass `--version` for a specific release and `--dir` for another directory. It checks every digest it downloads and, when `cosign` (v2.4 or later) is installed, verifies the release signature before installing; without `cosign` it prints the command to run. See [Installation](../../../docs/user-guide/cli.md#installation).
+
+### Changed
+
+- **`node list` and `node status` now show the operator's Status for each NodeWright.**
+  While Kubernetes retries a package, the node can read `in_progress` even when
+  the package reads `erroring`. Scripts that read `STATUS` or the `status` field
+  in JSON or YAML should also handle `waiting`, `blocked`, `paused` and `disabled`.
+  If a deleted NodeWright leaves package state behind, its row now shows
+  `unknown` even if all its packages finished successfully.
+- **`node list` omits zero counts from the summary.** For example, when all three
+  nodes are complete, the summary reads `Summary: 3 nodes (3 complete)`.
+- **`node status -o wide` adds `STATUS` as the last column.** Existing columns
+  keep their positions.
 
 ## cli/v0.5.0 - 2026-10-06
 

@@ -43,9 +43,9 @@ The cluster must be a clean pre-rename baseline. Phase 1 refuses to run if `node
 | Phase | What it does |
 | --- | --- |
 | 1 | Installs the pre-rename operator from the `chart/v0.17.1` tag |
-| 2 | Runs a real package to `complete`, then captures the fingerprint |
+| 2 | Runs a real package to `complete` and seeds a legacy `DeploymentPolicy`, then captures the fingerprint |
 | 3 | `helm upgrade` to the working-tree chart |
-| 4 | Asserts state migrated and nothing re-ran |
+| 4 | Asserts state migrated and nothing re-ran, and that the mirror stamped the legacy `Skyhook` and `DeploymentPolicy` `migrated-to` |
 | 5 | Asserts legacy objects went read-only |
 | 6 | Follows `docs/getting-started/migration.md` verbatim |
 | 7 | Asserts the prune after `LEGACY_CLEANUP_DELAY` |

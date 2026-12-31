@@ -20,6 +20,7 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -1141,5 +1142,46 @@ var _ = Describe("NodeWright Webhook", func() {
 		// Cleanup
 		Expect(k8sClient.Delete(ctx, nodewright)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+	})
+
+	Context("NodeWright name length limit", func() {
+		It("derives the limit from the per-NodeWright key builders", func() {
+			const want = 63 - len("drainBlocked_")
+			Expect(MaxNodeWrightNameLength).To(Equal(want))
+
+			maxName := strings.Repeat("a", MaxNodeWrightNameLength)
+			keys := map[string]string{
+				"node state":    NodeStateAnnotationKey(maxName),
+				"status":        StatusMetadataKey(maxName),
+				"version":       VersionAnnotationKey(maxName),
+				"cordon":        CordonAnnotationKey(maxName),
+				"drain start":   DrainStartAnnotationKey(maxName),
+				"drain blocked": DrainBlockedAnnotationKey(maxName),
+			}
+			for label, key := range keys {
+				nameSegment := key[strings.IndexByte(key, '/')+1:]
+				Expect(len(nameSegment)).To(BeNumerically("<=", 63), "%s key %q has a %d-character name segment", label, key, len(nameSegment))
+			}
+			Expect(len(DrainBlockedAnnotationKey(maxName)) - len(METADATA_PREFIX) - 1).To(Equal(63))
+			Expect(len(DrainBlockedAnnotationKey(strings.Repeat("a", MaxNodeWrightNameLength+1))) - len(METADATA_PREFIX) - 1).To(Equal(64))
+		})
+
+		It("rejects a name one character over the limit on create and accepts the longest allowed name", func() {
+			limit := MaxNodeWrightNameLength
+
+			longestAccepted := &NodeWright{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("a", limit)}}
+			_, err := nodewrightWebhook.ValidateCreate(ctx, longestAccepted)
+			Expect(err).NotTo(HaveOccurred())
+
+			shortestRefused := &NodeWright{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("a", limit+1)}}
+			_, err = nodewrightWebhook.ValidateCreate(ctx, shortestRefused)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(fmt.Sprintf("NodeWright names are limited to %d", limit)))
+
+			// Validate() is also used for updates and reconciliation, so it must keep
+			// accepting existing over-long NodeWrights; the name is immutable and only
+			// create is rejected.
+			Expect(shortestRefused.Validate()).To(Succeed())
+		})
 	})
 })

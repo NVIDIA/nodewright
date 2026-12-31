@@ -121,4 +121,34 @@ var _ = Describe("legacy read-only webhook", func() {
 		deleting.DeletionTimestamp = &now
 		Expect(legacyDeploymentPolicyReadOnlyError(oldDP, deleting)).To(Succeed())
 	})
+
+	It("allows a metadata-only update of a DeploymentPolicy stored without its strategy defaults", func() {
+		// Stored while the webhooks were off, so no strategy field is filled in.
+		oldDP := &DeploymentPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "dp"},
+			Spec: DeploymentPolicySpec{
+				Default: PolicyDefault{
+					Budget:   DeploymentBudget{Count: ptr.To(3)},
+					Strategy: &DeploymentStrategy{Fixed: &FixedStrategy{}},
+				},
+				Compartments: []Compartment{{
+					Name:     "c",
+					Budget:   DeploymentBudget{Count: ptr.To(1)},
+					Strategy: &DeploymentStrategy{Linear: &LinearStrategy{}},
+				}},
+			},
+		}
+
+		// The mirror's migrated-to stamp, as the validating webhook sees it after defaulting.
+		stamped := oldDP.DeepCopy()
+		stamped.Annotations = map[string]string{"nodewright.nvidia.com/migrated-to": "dp"}
+		Expect((&DeploymentPolicyWebhook{}).Default(ctx, stamped)).To(Succeed())
+		Expect(stamped.Spec).NotTo(Equal(oldDP.Spec))
+		Expect(legacyDeploymentPolicyReadOnlyError(oldDP, stamped)).To(Succeed())
+		Expect(oldDP.Spec.Default.Strategy.Fixed.BatchThreshold).To(BeNil())
+
+		edited := stamped.DeepCopy()
+		edited.Spec.Compartments[0].Strategy.Linear.BatchThreshold = ptr.To(80)
+		Expect(legacyDeploymentPolicyReadOnlyError(oldDP, edited)).To(MatchError(ContainSubstring("read-only")))
+	})
 })
