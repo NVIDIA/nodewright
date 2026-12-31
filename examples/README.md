@@ -18,6 +18,7 @@ down the table.
 | [`interrupt-wait-for-pod/`](interrupt-wait-for-pod/) | `podNonInterruptLabels`: a reboot interrupt that waits for your workload to finish | Three nodes, EKS node group labels |
 | [`config-interrupts/`](config-interrupts/) | Matching the interrupt to the change with `configInterrupts`, using the real `tuning` package | Disposable real nodes |
 | [`copy-fail-mitigation/`](copy-fail-mitigation/) | A real package from the catalog, rolled out the production way | Real nodes |
+| [`package-policy/`](package-policy/) | A five-minute scripted demo of the chart's package policy: only packages from your own repo may be added, and only one ServiceAccount may change a given package | A kind cluster its `setup.sh` creates |
 | [`debug_pod.yaml`](debug_pod.yaml) | A privileged pod with the node's filesystem mounted, for looking at what a package did | Any cluster |
 
 ## Conventions
