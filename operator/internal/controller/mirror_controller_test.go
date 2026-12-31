@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	nwv1 "github.com/NVIDIA/nodewright/operator/api/nodewright/v1alpha1"
@@ -29,9 +30,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -582,6 +585,85 @@ var _ = Describe("Mirror controller", func() {
 			Expect(c.Get(ctx, key, got)).To(Succeed())
 			Expect(got.Spec.InterruptionBudget.Percent).To(Equal(ptr[int](50)))
 			Expect(got.Annotations).NotTo(HaveKey(MigratedToAnnotation))
+		})
+	})
+
+	Context("names over the NodeWright limit", func() {
+		longName := strings.Repeat("a", nwv1.MaxNodeWrightNameLength+1)
+
+		It("warns about a Skyhook with a name of 51 characters, without migrating, stamping or retrying it", func() {
+			legacy := newLegacySkyhook(longName)
+			c := newFakeClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(legacy).Build()
+			recorder := events.NewFakeRecorder(10)
+			key := client.ObjectKeyFromObject(legacy)
+
+			result, err := (&SkyhookMirrorReconciler{Client: c, Recorder: recorder}).Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(ctrl.Result{}))
+			Expect(recorder.Events).To(Receive(And(
+				HavePrefix("Warning NameTooLong"), ContainSubstring("51 characters"), ContainSubstring("limited to 50"),
+				ContainSubstring("Create a NodeWright with a shorter name"))))
+			Expect(recorder.Events).To(BeEmpty())
+			Expect(c.Get(ctx, key, &nwv1.NodeWright{})).To(Satisfy(apierrors.IsNotFound))
+			got := &v1alpha1.Skyhook{}
+			Expect(c.Get(ctx, key, got)).To(Succeed())
+			Expect(got.Annotations).NotTo(HaveKey(MigratedToAnnotation))
+		})
+
+		It("migrates a Skyhook with a name of 50 characters", func() {
+			legacy := newLegacySkyhook(longName[1:])
+			c := newFakeClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(legacy).Build()
+			recorder := events.NewFakeRecorder(10)
+			key := client.ObjectKeyFromObject(legacy)
+
+			_, err := (&SkyhookMirrorReconciler{Client: c, Recorder: recorder}).Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.Events).To(BeEmpty())
+			Expect(c.Get(ctx, key, &nwv1.NodeWright{})).To(Succeed())
+			got := &v1alpha1.Skyhook{}
+			Expect(c.Get(ctx, key, got)).To(Succeed())
+			Expect(got.Annotations).To(HaveKeyWithValue(MigratedToAnnotation, legacy.Name))
+		})
+
+		It("still stamps a long-named Skyhook whose NodeWright already exists", func() {
+			legacy := newLegacySkyhook(longName)
+			c := newFakeClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(legacy, nodeWrightNamed(longName)).Build()
+			recorder := events.NewFakeRecorder(10)
+			key := client.ObjectKeyFromObject(legacy)
+
+			_, err := (&SkyhookMirrorReconciler{Client: c, Recorder: recorder}).Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.Events).To(BeEmpty())
+			got := &v1alpha1.Skyhook{}
+			Expect(c.Get(ctx, key, got)).To(Succeed())
+			Expect(got.Annotations).To(HaveKeyWithValue(MigratedToAnnotation, longName))
+		})
+
+		It("migrates a DeploymentPolicy with a name of 51 characters", func() {
+			legacy := newLegacyDeploymentPolicy(longName, 1)
+			c := newFakeClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(legacy).Build()
+			key := client.ObjectKeyFromObject(legacy)
+
+			_, err := (&DeploymentPolicyMirrorReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, key, &nwv1.DeploymentPolicy{})).To(Succeed())
+		})
+
+		It("shows the event on the Skyhook in the API server", func() {
+			legacy := newLegacySkyhook(longName)
+			Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
+			DeferCleanup(deleteLegacyAndMirror, legacy)
+
+			Eventually(func(g Gomega) {
+				list := &eventsv1.EventList{}
+				g.Expect(k8sClient.List(ctx, list)).To(Succeed())
+				g.Expect(list.Items).To(ContainElement(And(
+					HaveField("Reason", "NameTooLong"),
+					HaveField("Regarding.Kind", "Skyhook"),
+					HaveField("Regarding.Name", longName),
+					HaveField("Regarding.UID", legacy.UID),
+				)))
+			}).Should(Succeed())
 		})
 	})
 
