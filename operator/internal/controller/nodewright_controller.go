@@ -1880,8 +1880,8 @@ func rebootResetAlreadyApplied(node wrapper.SkyhookNode) bool {
 	name := node.GetSkyhook().Name
 	for _, key := range []string{
 		nodeStateAnnotationKey(name),
-		fmt.Sprintf("%s/drainStart_%s", v1alpha1.METADATA_PREFIX, name),
-		fmt.Sprintf("%s/drainBlocked_%s", v1alpha1.METADATA_PREFIX, name),
+		v1alpha1.DrainStartAnnotationKey(name),
+		v1alpha1.DrainBlockedAnnotationKey(name),
 	} {
 		if _, exists := node.GetNode().Annotations[key]; exists {
 			return false
@@ -2063,7 +2063,7 @@ func (r *SkyhookReconciler) RunSkyhookPackages(ctx context.Context, clusterState
 // nodeStateAnnotationKey is the single annotation holding every package's status for one
 // NodeWright on one node.
 func nodeStateAnnotationKey(skyhookName string) string {
-	return fmt.Sprintf("%s/nodeState_%s", v1alpha1.METADATA_PREFIX, skyhookName)
+	return v1alpha1.NodeStateAnnotationKey(skyhookName)
 }
 
 // nodeStateDelta is the set of package entries one heavy pass changed, derived by diffing the

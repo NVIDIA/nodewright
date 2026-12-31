@@ -31,6 +31,7 @@ spec:
         timeout: 30s
         content: |
           ../nodewright-cli reset cli-reset-test --confirm 2>/dev/null || true
+          kubectl delete nodewright cli-reset-test --ignore-not-found
           echo "✓ State reset complete"
   
   # Step 1: Create a Skyhook and wait for it to complete
@@ -62,7 +63,18 @@ spec:
             -p '{"status":{"configUpdates":{"cli-reset-pkg":["game.properties"]}}}'
           test -n "$(kubectl get nodewright cli-reset-test -o jsonpath='{.status.configUpdates}')"
 
-  # Step 4: Test reset command
+  # Step 4: Confirm so a broken dry run cannot pass by aborting at the prompt on EOF.
+  - name: dry-run-preserves-config-updates
+    try:
+    - script:
+        timeout: 30s
+        content: |
+          set -eu
+          ../nodewright-cli reset cli-reset-test --dry-run --confirm
+          kubectl get nodewright cli-reset-test -o json |
+            jq -e '.status.configUpdates == {"cli-reset-pkg":["game.properties"]}'
+
+  # Step 5: Test reset command
   - name: test-reset
     try:
     - script:
@@ -72,7 +84,7 @@ spec:
     - assert:
         file: assert-nodes-reset.yaml
 
-  # Step 5: Reset clears the recorded config changes, or the restarted run would skip a package's
+  # Step 6: Reset clears the recorded config changes, or the restarted run would skip a package's
   # own interrupt
   - name: config-updates-cleared
     try:

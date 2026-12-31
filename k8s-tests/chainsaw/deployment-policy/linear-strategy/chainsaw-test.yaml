@@ -29,8 +29,7 @@ spec:
     try:
     - script:
         content: |
-          # Clear node annotations from previous runs using skyhook CLI
-          ../nodewright-cli reset linear-strategy-test --confirm 2>/dev/null || true
+          ../nodewright-cli reset linear-strategy-test --confirm || exit 1
           # Clean up any leftover labels
           chmod +x ../label-nodes.sh
           ../label-nodes.sh clean-all tier 2>/dev/null || true
@@ -128,6 +127,41 @@ spec:
           
           echo "✓ All final metrics verified!"
   
+  - name: verify-linear-ramp-after-upgrade
+    try:
+    - script:
+        timeout: 10m
+        content: |
+          set -eu
+          # Watch from the patch revision so even short-lived budget violations count.
+          rv=$(kubectl patch nodewright linear-strategy-test --type=merge \
+            -p '{"spec":{"packages":{"test-package":{"version":"2.1.4"}}}}' \
+            -o jsonpath='{.metadata.resourceVersion}')
+          kubectl get --raw "/apis/nodewright.nvidia.com/v1alpha1/nodewrights?watch=true&fieldSelector=metadata.name%3Dlinear-strategy-test&resourceVersion=$rv&timeoutSeconds=540" |
+          jq -ne '
+            # Each pair is [completed, in progress] at the start of a batch.
+            [[0,1], [1,2], [3,3], [6,2]] as $batches |
+            foreach inputs as $event (0;
+              if $event.type == "ERROR" then error($event.object.message) else . end |
+              $event.object.status as $s |
+              $s.compartmentStatuses.production as $p |
+              $batches[.][0] as $nextStart |
+              if $p.inProgress > 4 then error("Exceeded four-node budget: \($p)")
+              elif $nextStart != null and $p.completed < $nextStart
+                and $p.completed + $p.inProgress > $nextStart then
+                error("Started nodes before the batch completed: \($p)")
+              elif . < ($batches | length) and [$p.completed, $p.inProgress] == $batches[.] then
+                . + 1 | debug("Observed batch \(.): \($p)")
+              elif $s.status == "complete" and $s.observedGeneration == $event.object.metadata.generation
+                and $p.completed == 8 and $p.inProgress == 0
+                and ($s.nodeState | length == 8 and all(.[]; .["test-package|2.1.4"].state == "complete"))
+              then
+                if . == ($batches | length) then halt else error("Missed batch \(. + 1): \($p)") end
+              else . end;
+              empty
+            ), error("Upgrade watch ended before all eight nodes completed")
+          '
+
   - name: cleanup
     try:
     - script:

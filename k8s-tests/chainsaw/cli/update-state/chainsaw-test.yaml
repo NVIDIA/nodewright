@@ -48,6 +48,7 @@ spec:
         timeout: 30s
         content: |
           ../nodewright-cli reset cli-update-state-test --confirm 2>/dev/null || true
+          kubectl delete nodewright cli-update-state-test --ignore-not-found
           echo "State reset complete"
 
   # Step 1: Create a Skyhook and wait for it to complete
