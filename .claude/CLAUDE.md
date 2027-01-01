@@ -58,7 +58,7 @@ Before changing an existing feature, read how it works today in `docs/architectu
 ## Working rules
 
 1. **Read before writing.** Never edit a file you haven't read.
-2. **Use project patterns; justify new ones in the PR description.** Find the nearest existing example in the same package and match it: error wrapping, the `dal`/`wrapper` indirection, Ginkgo spec structure, controller-runtime idioms, where constants live. If the pattern you are about to introduce doesn't exist in the target package yet, stop and ask whether it should. If you go ahead, say in the PR description what you introduced, why the existing patterns didn't fit, and why the new one should become the convention. Silent divergence is rejected in review.
+2. **Use project patterns; justify new ones in the PR description.** Find the nearest existing example in the same package and match it: error wrapping, the `dal`/`wrapper` indirection, Ginkgo spec structure, controller-runtime idioms, where constants live. If the pattern you are about to introduce doesn't exist in the target package yet, stop and ask whether it should. If you go ahead, the PR description must say what you introduced, why the existing patterns didn't fit, and why the new one should become the convention, or review rejects it.
 3. **Don't add what wasn't asked for**: no speculative abstractions, config knobs or scope creep.
 4. **Three strikes.** After three failed attempts at the same fix, stop and reassess instead of piling on code.
 5. **Prefer editing to creating.** Make a new file only when the code doesn't belong in an existing one.
@@ -66,14 +66,12 @@ Before changing an existing feature, read how it works today in `docs/architectu
 
 ## Before you open a pull request
 
-Run the make targets CI runs, on your machine, before you push.
-
-- **CI runs the Makefile, so you should too.** From `operator/`, CI's unit lane is `make vet lint unit-tests`; run all three, since `make unit-tests` alone does not lint. From `agent/`, it is `make test lint`; from `tools/`, `make test`. Docs-only changes need only `make docs-check`. A change is not done until these pass; never skip or disable a test to make CI green.
+- **Before you push, run the make targets CI runs, on your machine.** From `operator/`, CI's unit lane is `make vet lint unit-tests`; run all three, since `make unit-tests` alone does not lint. From `agent/`, it is `make test lint`; from `tools/`, `make test`. Docs-only changes need only `make docs-check`. A change is not done until these pass; never skip or disable a test to make CI green.
 - **Never use raw `go test` / `go build` / `golangci-lint run` instead.** The targets pass `-mod=vendor`, apply license headers, sequence CRD, deepcopy and mock generation, and install their own tools (envtest, ginkgo, golangci-lint) into `bin/`. A missing tool means the target was bypassed, not that a suite can be skipped. Drop to a raw command only for a narrow case the Makefile doesn't cover, such as running a single spec; a workflow you will repeat gets a make target instead.
-- **Iterate locally, fastest loop first.** `make vet lint unit-tests` needs no cluster and runs in minutes, so iterate there. Once it is green, run the e2e suites you touched (or `make test` in `operator/`, which needs `AGENT_IMAGE`) against a local kind cluster; see `.claude/rules/tests.md` for what they need. Even that beats pushing to see what CI says: workflow runs from a fork wait for a maintainer to approve them, which can cost hours.
+- **Iterate locally, fastest loop first.** `make vet lint unit-tests` needs no cluster and runs in minutes, so iterate there. Once it is green, run the e2e suites you touched (or `make test` in `operator/`, which needs `AGENT_IMAGE`) against a local kind cluster; see `.claude/rules/tests.md` for what they need. CI runs from a fork can wait hours for a maintainer's approval.
 - **Every pull request links an issue assigned to its author**, maintainers included. Put `closes #N` in the PR body. Before coding, run `gh issue view <N> --json assignees` and `gh pr list -L999 --json author,closingIssuesReferences`: if someone else is assigned or has a PR for it, stop and tell the user. If unassigned, `/assign` whoever the work is for. That works only on a `ready` issue, or your own if not `blocked`. If refused, stop and say why: `needs-triage` waits for a maintainer, `needs-info` for its reporter, `blocked` for what its comments name. A maintainer claiming a `needs-triage` issue marks it `ready`. Exempt: trivial fixes (typos, links, comments), Renovate and Dependabot, and security fixes, which go through `SECURITY.md` and never reference the private report.
 - **Work-in-progress limit: three open PRs and three assigned issues per contributor**, maintainers included. Drafts count; Renovate and Dependabot PRs don't, nor do issues typed Epic or Initiative (their sub-issues do). Check `gh pr list --author @me --state open` and `gh issue list --assignee @me --state open --search "-type:Epic -type:Initiative"` first. At three, stop and tell the user. Release an issue you no longer work on with `/unassign`.
-- **Stay with the pull request after opening it.** Respond to comments and rebase when asked. Inactive pull requests are nudged at 7 days, marked stale at 14 and closed 7 days later.
+- **Stay with the pull request after opening it.** Respond to comments and rebase when asked. Inactive ones go stale at 14 days and close at 21.
 - In the PR body, say what you ran and what you could not, and disclose AI assistance if a tool wrote a meaningful part of the change. The rest of the process is in `CONTRIBUTING.md`.
 
 ## Secrets and credentials
@@ -95,7 +93,7 @@ Hard boundaries. Violating one means a rotation, not a revert.
 
 ## Docs, release notes and versions
 
-- **Docs are part of every PR.** A change to user-visible behavior (CRD field, CLI command or flag, env var, annotation, metric, lifecycle semantics, install or upgrade flow) or to an architectural concept in `docs/` updates the affected page **in the same PR**. Fix a page your change makes wrong; delete a section it makes obsolete rather than leave two sources of truth. A behavior change without a `docs/` update is rejected in review.
+- **Docs are part of every PR.** A change to user-visible behavior (CRD field, CLI command or flag, env var, annotation, metric, lifecycle semantics, install or upgrade flow) or to an architectural concept in `docs/` must update the affected page **in the same PR**, or review rejects it. Fix a page your change makes wrong; delete a section it makes obsolete rather than leave two sources of truth.
 - **`RELEASE_NOTES.md` is not a changelog, and most PRs don't belong in it.** Each component's `CHANGELOG.md` is generated from commit history. Write a note only when the reader has to **do** something or will be **surprised**: an upgrade-time action, a deprecation with a deadline, a behavior change they didn't ask for, a new knob worth discovering. A bug fix that restores intended behavior needs no entry. Default to none.
 - **Components are versioned and tagged separately** (`operator/v0.15.0`, `cli/v0.3.0`, `agent/v6.4.0`, `chart/v0.15.0`), with strict semver per `docs/operations/versioning.md`.
 
@@ -105,6 +103,7 @@ Every source file needs an Apache-2.0 header. Run `make fmt` (gofmt plus `make l
 
 ## Issue and PR metadata
 
+- **Claim a pull request before reviewing it for a maintainer** (`MAINTAINERS.md`). If another maintainer is under Reviewers, tell the user first. If not, run `gh pr edit <N> --add-reviewer <user's handle>`.
 - **`.github/labels.yml` is the closed set of labels**, synced to GitHub with `make labels`. The sync creates and updates but never deletes, so treat any label not in the file as one that should not exist, never as precedent.
 - **Never create a label**: no `gh label create`, no `gh issue create --label <new>`, nothing through `gh api`. If a label is genuinely missing, add it to `.github/labels.yml` in a PR and stop there.
 - **Never set priority, as a field or a label.** Maintainers set the native issue Field (Urgent / High / Medium / Low) during triage, and `.github/workflows/issue-priority.yaml` copies it into the public `priority/P0`, `priority/P1` or `priority/P2` label. Agents and reporters never set the field, never add or remove a `priority/*` label by hand, and never apply `P0`/`P1`/`P2` or severity labels. If something seems urgent, say so in the issue body.
