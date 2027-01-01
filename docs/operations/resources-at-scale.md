@@ -22,7 +22,7 @@ For the equations below the variables are as follows:
 
 A NodeWright's status holds an entry for every node it selects, and that entry grows with the number of packages. By default etcd refuses to store an object over about 1.5 MiB. In a test with 40-character node names, a NodeWright with three packages reached that at about 2,400 nodes.
 
-When the status can no longer be saved, the operator records a Warning event on the NodeWright (reason `StatusTooLarge`) and picks no new nodes for it. Nodes it had already picked can keep starting stages for a while. Once the operator has a change that it must save before it starts work, such as a node finishing, every pass ends at that save, and no NodeWright starts new work until the status can be saved again. To see how close a NodeWright is, check its size in bytes:
+When the status can no longer be saved, the operator records a Warning event on the NodeWright (reason `StatusTooLarge`) and picks no new nodes for it. Nodes it had already picked can start more stages, but the rollout cannot finish. Other NodeWrights can stop too, until the status can be saved again. To see how close a NodeWright is, check its size in bytes:
 
 ```bash
 kubectl get nodewright <name> -o json | jq -c . | wc -c
