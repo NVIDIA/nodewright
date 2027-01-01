@@ -189,7 +189,7 @@ Renovate uses the repository's `GITHUB_TOKEN`, not a PAT or GitHub App. GitHub t
 
 ### How your pull request gets reviewed
 
-- **Reviewers are assigned automatically** from [`.github/CODEOWNERS`](.github/CODEOWNERS) based on the paths you touched. You do not need to find a reviewer yourself.
+- **Review is requested automatically** from the maintainer team through [`.github/CODEOWNERS`](.github/CODEOWNERS). You do not need to find a reviewer yourself. A maintainer who picks up your pull request adds themselves as a reviewer, as described in [MAINTAINERS.md](MAINTAINERS.md#reviewing-pull-requests).
 - **One approval from a code owner** for the affected paths is enough for most changes. Changes to a public contract — a CRD field, CLI flag, annotation, metric, or lifecycle semantics — additionally require approval from a maintainer who did not author the change.
 - **All required checks must pass** before merge, and the branch must be up to date with `main`. Pull request CI runs from `.github/workflows/merge-gate.yaml`, whose `ci-gate` job rolls every gating workflow into one required status (commit linting is required separately); see [Gate jobs](docs/contributing/ci-test-pools.md#gate-jobs).
 - **Every review thread must be resolved** before merge, and `main` enforces it. Pushing a fix does not close a thread, so close each one yourself: fix it and reply "Fixed in `<sha>`", or reply with why it does not apply, then resolve it. That reply is also what gets CodeRabbit to resolve its own threads.

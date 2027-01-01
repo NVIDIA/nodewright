@@ -30,9 +30,18 @@ Maintainers are responsible for:
 - Keeping `docs/` accurate as behavior changes
 - Upholding the [Code of Conduct](CODE_OF_CONDUCT.md)
 
+## Reviewing Pull Requests
+
+GitHub requests review from the [`@NVIDIA/nodewright-maintainer`](https://github.com/orgs/NVIDIA/teams/nodewright-maintainer) team on every pull request. That means the pull request needs a maintainer, not that anyone has picked it up. A maintainer's own name under **Reviewers** is what says someone has.
+
+- **Add yourself as a reviewer before you start.** Use the **Reviewers** menu on the pull request, or `gh pr edit <number> --add-reviewer <your-handle>`. Do this when an agent reviews for you, too.
+- **Pick one nobody has claimed.** If another maintainer is already listed, review a different pull request first. This is a loose lock, not a strict one: it avoids duplicate work, and it never stops you from commenting or reviewing when you have something to add.
+- **Ask for more eyes when a change needs them.** Request the specific maintainers you want, and say in a comment what you want them to look at. Good candidates are a change to a public contract, an architecture decision, a risky change to the node lifecycle, or code another maintainer knows better. GitHub only requires one approval, so hold the merge until they have answered.
+- **Let go if you can't get to it.** Remove yourself so someone else can pick it up.
+
 ## Changes to This List
 
-Maintainers are added and removed through the process in [GOVERNANCE.md](GOVERNANCE.md#adding-and-removing-maintainers). A change lands in this file and in [`.github/CODEOWNERS`](.github/CODEOWNERS) in the same pull request.
+Maintainers are added and removed through the process in [GOVERNANCE.md](GOVERNANCE.md#adding-and-removing-maintainers). A change lands in this file, and the same person is added to or removed from the [`@NVIDIA/nodewright-maintainer`](https://github.com/orgs/NVIDIA/teams/nodewright-maintainer) team when it merges. [`.github/CODEOWNERS`](.github/CODEOWNERS) names the team, so it does not change.
 
 ## Emeritus Maintainers
 

@@ -1,28 +1,8 @@
-# Global catch-all
-* @lockwobr @ayuskauskas @rice-riley
+# CODEOWNERS: who GitHub requests review from
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# List teams here, not people. A person's name under Reviewers on a pull request
+# means they have picked it up; see "Reviewing Pull Requests" in MAINTAINERS.md.
 
-# Operator
-operator/          @lockwobr @ayuskauskas @rice-riley
-
-# Agent
-agent/             @lockwobr @ayuskauskas @rice-riley
-
-# Helm chart
-chart/             @lockwobr @ayuskauskas @rice-riley
-
-# Containers
-containers/        @lockwobr @ayuskauskas @rice-riley
-
-# Documentation
-docs/              @lockwobr @ayuskauskas @rice-riley
-
-# Examples
-examples/          @lockwobr @ayuskauskas @rice-riley
-
-# Tests
-k8s-tests/         @lockwobr @ayuskauskas @rice-riley
-
-# Build/ops
-.github/           @lockwobr @ayuskauskas @rice-riley
-scripts/           @lockwobr @ayuskauskas @rice-riley
-Makefile           @lockwobr @ayuskauskas @rice-riley
+# Default owners for everything
+* @NVIDIA/nodewright-maintainer
