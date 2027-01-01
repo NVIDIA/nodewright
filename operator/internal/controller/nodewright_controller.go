@@ -1983,7 +1983,7 @@ func (r *SkyhookReconciler) patchNodeWrightStatus(ctx context.Context, nw *v1alp
 	err := r.Status().Patch(ctx, nw, patch)
 	if err != nil && isTooLargeToStore(err) {
 		r.recorder.Eventf(nw, nil, corev1.EventTypeWarning, EventsReasonStatusTooLarge, "SaveFailed",
-			"NodeWright [%s] is too large to store in etcd, so its rollout is stopped and other NodeWrights can stop too. Split it into NodeWrights with fewer nodes or packages.", nw.Name)
+			"NodeWright [%s] is too large to store in etcd, so its rollout cannot finish and other NodeWrights can stop too. Split it into NodeWrights with fewer nodes or packages.", nw.Name)
 	}
 	return err
 }
