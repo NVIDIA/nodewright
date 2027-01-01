@@ -457,8 +457,8 @@ var _ = Describe("Package Rerun Command", func() {
 			Expect(output.String()).To(ContainSubstring("No changes applied"))
 		})
 
-		DescribeTable("warns about an operator that may ignore the owed post-interrupt",
-			func(stage string, state v1alpha1.State, warns bool) {
+		DescribeTable("warns about an operator that may not handle post-interrupt as asked",
+			func(stage string, state v1alpha1.State, warning string) {
 				mockDynamic.On("Resource", skyhookGVR).Return(mockNSRes)
 				mockNSRes.On("Get", mock.Anything, testSkyhookNameRerun, mock.Anything).Return(createSkyhookUnstructured(), nil)
 				raw, err := json.Marshal(v1alpha1.NodeState{
@@ -477,15 +477,16 @@ var _ = Describe("Package Rerun Command", func() {
 				cmd.SetErr(stderr)
 				opts := &rerunOptions{skyhookName: testSkyhookNameRerun, nodes: []string{"node1"}, stage: stage, confirm: true}
 				Expect(rerunPackage(gocontext.Background(), cmd, kubeClient, "pkg1", opts, context.NewCLIContext(nil))).To(Succeed())
-				if warns {
-					Expect(stderr.String()).To(ContainSubstring("post-interrupt is still owed"))
+				if warning == "" {
+					Expect(stderr.String()).NotTo(ContainSubstring("Warning"))
 				} else {
-					Expect(stderr.String()).NotTo(ContainSubstring("post-interrupt is still owed"))
+					Expect(stderr.String()).To(ContainSubstring(warning))
 				}
 			},
-			Entry("config, post-interrupt unfinished", "config", v1alpha1.StateErroring, true),
-			Entry("config, post-interrupt already done", "config", v1alpha1.StateComplete, false),
-			Entry("from the start", "", v1alpha1.StateErroring, false),
+			Entry("config, post-interrupt unfinished", "config", v1alpha1.StateErroring, "post-interrupt is still owed"),
+			Entry("config, post-interrupt already done", "config", v1alpha1.StateComplete, ""),
+			Entry("post-interrupt", "post-interrupt", v1alpha1.StateErroring, "cannot rerun post-interrupt on its own"),
+			Entry("from the start", "", v1alpha1.StateErroring, ""),
 		)
 
 		It("should abort when user declines confirmation", func() {

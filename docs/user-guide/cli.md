@@ -73,7 +73,7 @@ The CLI requires **operator version v0.8.0 or later** for full functionality of 
 | `node reset` | ✅ Full | ✅ Full |
 | `node ignore/unignore` | ✅ Full | ✅ Full |
 | `package status` | ✅ Full | ✅ Full |
-| `package rerun` | ✅ Full | ✅ Full (see note on an owed `post-interrupt`) |
+| `package rerun` | ✅ Full | ✅ Full (see notes on `--stage post-interrupt` and an owed `post-interrupt`) |
 | `package logs` | ✅ Full | ✅ Full |
 | `reset` | ✅ Full | ✅ Full |
 | `reset --package` | ✅ Full (v0.7.5+) | ✅ Full |
@@ -94,6 +94,14 @@ The CLI requires **operator version v0.8.0 or later** for full functionality of 
 > `spec.pause`.) `disable` never stops in-flight work on any version. See
 > [Emergency Stop](#emergency-stop) for the full semantics and for what `resume`
 > re-runs.
+>
+> **Note on `package rerun --stage post-interrupt`:** operators from v0.23.0 on
+> run only `post-interrupt`. If the package declares an `interrupt`, they still
+> cordon and drain the node first, although no interrupt follows. They do not when
+> the `configMap` changes recorded for the package match none of its
+> `configInterrupts`. Earlier operators start the package over from `apply` and go
+> through its interrupt stage again; the CLI warns when it finds one or cannot
+> tell the version.
 >
 > **Note on an owed `post-interrupt`:** on a node whose interrupt has completed
 > but whose `post-interrupt` has not, `package rerun --stage config` and

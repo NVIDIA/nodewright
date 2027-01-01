@@ -192,11 +192,16 @@ func rerunPackage(ctx context.Context, cmd *cobra.Command, kubeClient *client.Cl
 	// Display what will be changed
 	printRerunSummary(cmd, packageName, pkg.Version, opts, nodesToUpdate, nodeStates, packageKey)
 
-	if v1alpha1.Stage(opts.stage) == v1alpha1.StageConfig && slices.ContainsFunc(nodesToUpdate, func(nodeName string) bool {
-		status := nodeStates[nodeName][packageKey]
-		return status.OwesPostInterrupt()
-	}) {
-		utils.WarnPostInterruptIgnored(ctx, cmd, kubeClient.Kubernetes(), cliCtx.ResolveNamespace(ctx, cmd, kubeClient.Kubernetes()), skyhook)
+	switch v1alpha1.Stage(opts.stage) {
+	case v1alpha1.StageConfig:
+		if slices.ContainsFunc(nodesToUpdate, func(nodeName string) bool {
+			status := nodeStates[nodeName][packageKey]
+			return status.OwesPostInterrupt()
+		}) {
+			utils.WarnPostInterruptIgnored(ctx, cmd, kubeClient.Kubernetes(), cliCtx.ResolveNamespace(ctx, cmd, kubeClient.Kubernetes()), skyhook)
+		}
+	case v1alpha1.StagePostInterrupt:
+		utils.WarnPostInterruptRestartsPackage(ctx, cmd, kubeClient.Kubernetes(), cliCtx.ResolveNamespace(ctx, cmd, kubeClient.Kubernetes()), skyhook)
 	}
 
 	if cliCtx.GlobalFlags.DryRun {

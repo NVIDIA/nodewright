@@ -37,6 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/NVIDIA/nodewright/operator/api/nodewright/v1alpha1"
@@ -116,23 +117,27 @@ var _ = Describe("CLI Utility Functions", func() {
 
 	})
 
-	DescribeTable("WarnPostInterruptIgnored",
-		func(operatorVersion, warning string) {
-			cmd := &cobra.Command{}
-			stderr := &bytes.Buffer{}
-			cmd.SetErr(stderr)
+	DescribeTable("post-interrupt warnings by operator version",
+		func(operatorVersion, shown string) {
 			nodeWright := &v1alpha1.NodeWright{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{VersionAnnotation: operatorVersion}}}
-			WarnPostInterruptIgnored(context.Background(), cmd, fake.NewClientset(), DefaultNamespace, nodeWright)
-			if warning == "" {
-				Expect(stderr.String()).To(BeEmpty())
-			} else {
-				Expect(stderr.String()).To(ContainSubstring(warning))
+			for _, warn := range []func(context.Context, *cobra.Command, kubernetes.Interface, string, *v1alpha1.NodeWright){
+				WarnPostInterruptIgnored, WarnPostInterruptRestartsPackage,
+			} {
+				cmd := &cobra.Command{}
+				stderr := &bytes.Buffer{}
+				cmd.SetErr(stderr)
+				warn(context.Background(), cmd, fake.NewClientset(), DefaultNamespace, nodeWright)
+				if shown == "" {
+					Expect(stderr.String()).To(BeEmpty())
+				} else {
+					Expect(stderr.String()).To(And(ContainSubstring("operators before v0.23.0"), ContainSubstring("(operator version: "+shown+")")))
+				}
 			}
 		},
-		Entry("operator that ignores the flag", "v0.22.0", "operators before v0.23.0 ignore that (operator version: v0.22.0)"),
-		Entry("unknown version", "dev", "operator version: unknown"),
-		Entry("release candidate of the first operator that honors it", "v0.23.0-rc.1", ""),
-		Entry("first operator that honors it", "v0.23.0", ""),
+		Entry("older operator", "v0.22.0", "v0.22.0"),
+		Entry("unknown version", "dev", "unknown"),
+		Entry("release candidate of the first version that supports it", "v0.23.0-rc.1", ""),
+		Entry("first version that supports it", "v0.23.0", ""),
 	)
 
 	Describe("CompareVersions", func() {

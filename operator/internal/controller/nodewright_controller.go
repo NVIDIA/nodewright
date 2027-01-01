@@ -4607,10 +4607,12 @@ func (r *SkyhookReconciler) ApplyPackage(ctx context.Context, logger logr.Logger
 	// starting point. The next stage function will return nil until these modes complete.
 	// Config is a special case as sometimes apply will come before it and other times it wont
 	// which is why it needs to be here as well
+	// Post-interrupt is here so that a retry or a rerun of it does not start over from apply and
+	// schedule the interrupt again.
 	if packageStatus, found := skyhookNode.PackageStatus(_package.GetUniqueName()); found {
 		switch packageStatus.Stage {
 		case v1alpha1.StageConfig, v1alpha1.StageUpgrade, v1alpha1.StageUninstall,
-			v1alpha1.StageUninstallInterrupt:
+			v1alpha1.StageUninstallInterrupt, v1alpha1.StagePostInterrupt:
 			stage = packageStatus.Stage
 		}
 	}

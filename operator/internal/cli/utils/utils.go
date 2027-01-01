@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
@@ -361,8 +362,10 @@ const (
 	// operator must pick stage / state values that operator recognises.
 	MinNodeStateSupportVersion = "v0.7.5"
 	// MinPostInterruptPendingVersion is the first operator version that honors postInterruptPending
-	// in the node state.
+	// in the node state, and that can rerun post-interrupt on its own.
 	MinPostInterruptPendingVersion = "v0.23.0"
+	// operatorVersionLookupTimeout bounds a lookup that only decides whether to warn or refuse.
+	operatorVersionLookupTimeout = 10 * time.Second
 )
 
 // CompareVersions compares two semver versions.
@@ -473,17 +476,32 @@ func CheckNodeStateOperatorVersion(ctx context.Context, cmd *cobra.Command, kube
 // WarnPostInterruptIgnored warns when the operator is too old, or of unknown version, to honor a
 // post-interrupt that an edited node state still owes. The edit goes ahead either way.
 func WarnPostInterruptIgnored(ctx context.Context, cmd *cobra.Command, kube kubernetes.Interface, namespace string, skyhook *v1alpha1.NodeWright) {
+	if opVersion, old := predatesPostInterruptSupport(ctx, kube, namespace, skyhook); old {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: post-interrupt is still owed on some of these nodes, and operators before %s ignore that (operator version: %s), "+
+			"so the package may complete without it. There, use 'package rerun' without --stage: it runs the package from the start, and can run its interrupt again.\n",
+			MinPostInterruptPendingVersion, opVersion)
+	}
+}
+
+// WarnPostInterruptRestartsPackage warns when the operator is too old, or of unknown version, to
+// rerun post-interrupt on its own. The rerun goes ahead either way.
+func WarnPostInterruptRestartsPackage(ctx context.Context, cmd *cobra.Command, kube kubernetes.Interface, namespace string, skyhook *v1alpha1.NodeWright) {
+	if opVersion, old := predatesPostInterruptSupport(ctx, kube, namespace, skyhook); old {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: operators before %s cannot rerun post-interrupt on its own (operator version: %s): "+
+			"they run the package from the start, and can run its interrupt again.\n",
+			MinPostInterruptPendingVersion, opVersion)
+	}
+}
+
+// predatesPostInterruptSupport reports whether the operator is older than
+// MinPostInterruptPendingVersion, counting an unknown version as older, and the version to show.
+func predatesPostInterruptSupport(ctx context.Context, kube kubernetes.Interface, namespace string, skyhook *v1alpha1.NodeWright) (string, bool) {
 	opVersion := runningOperatorVersion(ctx, kube, namespace, skyhook)
-	// "-0" sorts before every pre-release, so that version's release candidates count as new enough
-	if opVersion != "" && CompareVersions(opVersion, MinPostInterruptPendingVersion+"-0") >= 0 {
-		return
-	}
 	if opVersion == "" {
-		opVersion = "unknown"
+		return "unknown", true
 	}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: post-interrupt is still owed on some of these nodes, and operators before %s ignore that (operator version: %s), "+
-		"so the package may complete without it. There, use 'package rerun' without --stage: it runs the package from the start, and can run its interrupt again.\n",
-		MinPostInterruptPendingVersion, opVersion)
+	// "-0" sorts before every pre-release, so that version's release candidates count as new enough
+	return opVersion, CompareVersions(opVersion, MinPostInterruptPendingVersion+"-0") < 0
 }
 
 // runningOperatorVersion reads the version the operator stamped on the NodeWright, or else the one on
@@ -492,7 +510,9 @@ func runningOperatorVersion(ctx context.Context, kube kubernetes.Interface, name
 	if v := GetSkyhookVersion(skyhook); IsValidVersion(v) {
 		return v
 	}
-	if v, err := DiscoverOperatorVersion(ctx, kube, namespace); err == nil && IsValidVersion(v) {
+	lookupCtx, cancel := context.WithTimeout(ctx, operatorVersionLookupTimeout)
+	defer cancel()
+	if v, err := DiscoverOperatorVersion(lookupCtx, kube, namespace); err == nil && IsValidVersion(v) {
 		return v
 	}
 	return ""

@@ -217,6 +217,84 @@ var _ = Describe("Jobs execution swap", func() {
 		Expect(jobs.Items[0].Annotations).To(HaveKeyWithValue(annotationConfigHash, configDataHash(newData)))
 	})
 
+	DescribeTable("retries post-interrupt on its own instead of starting over from apply",
+		func(state v1alpha1.State, failedJobPresent, retried bool) {
+			reboot := pkg.DeepCopy()
+			reboot.Interrupt = &v1alpha1.Interrupt{Type: v1alpha1.REBOOT}
+			scr := &v1alpha1.NodeWright{
+				ObjectMeta: metav1.ObjectMeta{Name: skyhookName, UID: nodeWrightUID, Generation: 1},
+				Spec:       v1alpha1.NodeWrightSpec{Packages: v1alpha1.Packages{"tuning": *reboot}},
+				// already picked: a node erroring outside the rollout would not be selected at all
+				Status: v1alpha1.NodeWrightStatus{NodePriority: map[string]metav1.Time{nodeName: metav1.Now()}},
+			}
+			node := corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: nodeName, Annotations: map[string]string{
+					fmt.Sprintf("%s/cordon_%s", v1alpha1.METADATA_PREFIX, skyhookName): "true",
+				}},
+				Spec: corev1.NodeSpec{Unschedulable: true},
+			}
+			seeded, err := wrapper.NewSkyhookNodeOnly(&node, skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(seeded.Upsert(reboot.PackageRef, image, state, v1alpha1.StagePostInterrupt, 0, "")).To(Succeed())
+
+			finishedJob := func(stage v1alpha1.Stage, condition batchv1.JobConditionType) *batchv1.Job {
+				job := createJobFromPackage(validOpts(), reboot, wrapper.NewSkyhookWrapper(scr), nodeName, stage)
+				Expect(setJobPackage(job, scr, image, stage, reboot)).To(Succeed())
+				job.Annotations[annotationStateRecorded] = annotationValueTrue
+				job.Status.Conditions = []batchv1.JobCondition{{Type: condition, Status: corev1.ConditionTrue}}
+				return job
+			}
+			apply := finishedJob(v1alpha1.StageApply, batchv1.JobComplete)
+			postInterrupt := finishedJob(v1alpha1.StagePostInterrupt, batchv1.JobFailed)
+			objects := []client.Object{&node, scr, apply}
+			if failedJobPresent {
+				objects = append(objects, postInterrupt)
+			}
+			r, c := newReconciler(objects...)
+
+			// clearing a finished Job that is in the way takes one pass, and starting its stage another
+			for range 3 {
+				var live corev1.Node
+				Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, &live)).To(Succeed())
+				var current v1alpha1.NodeWright
+				Expect(c.Get(ctx, types.NamespacedName{Name: skyhookName}, &current)).To(Succeed())
+				clusterState, err := BuildState(&v1alpha1.NodeWrightList{Items: []v1alpha1.NodeWright{current}},
+					&corev1.NodeList{Items: []corev1.Node{live}}, &v1alpha1.DeploymentPolicyList{})
+				Expect(err).ToNot(HaveOccurred())
+				_, err = r.RunSkyhookPackages(ctx, clusterState, NewNodePicker(GinkgoLogr, nil), clusterState.skyhooks[0])
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			var jobs batchv1.JobList
+			Expect(c.List(ctx, &jobs, client.InNamespace(namespace))).To(Succeed())
+			finishedByStage := map[string]bool{}
+			for i := range jobs.Items {
+				finishedByStage[jobs.Items[i].Labels[stageLabel]] = jobFinished(&jobs.Items[i])
+			}
+			Expect(finishedByStage).To(Equal(map[string]bool{
+				string(v1alpha1.StageApply):         true,
+				string(v1alpha1.StagePostInterrupt): !retried,
+			}))
+
+			var live corev1.Node
+			Expect(c.Get(ctx, types.NamespacedName{Name: nodeName}, &live)).To(Succeed())
+			after, err := wrapper.NewSkyhookNodeOnly(&live, skyhookName)
+			Expect(err).ToNot(HaveOccurred())
+			status, found := after.PackageStatus(reboot.GetUniqueName())
+			Expect(found).To(BeTrue())
+			Expect(status.Stage).To(Equal(v1alpha1.StagePostInterrupt))
+			if retried {
+				Expect(status.State).To(Equal(v1alpha1.StateInProgress))
+			} else {
+				Expect(status.State).To(Equal(v1alpha1.StateErroring))
+			}
+		},
+		Entry("stays put while the failed Job is there", v1alpha1.StateErroring, true, false),
+		Entry("runs again once the failed Job is gone", v1alpha1.StateErroring, false, true),
+		Entry("runs again after package rerun --stage post-interrupt, in place of the failed Job", v1alpha1.StateInProgress, true, true),
+		Entry("runs again after package rerun --stage post-interrupt, with no Job left", v1alpha1.StateInProgress, false, true),
+	)
+
 	It("starts one package per node per pass under serial", func() {
 		nodes := []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "worker-a"}}, {ObjectMeta: metav1.ObjectMeta{Name: "worker-b"}}}
 		other := v1alpha1.Package{PackageRef: v1alpha1.PackageRef{Name: "other", Version: "1.0.0"}, Image: image}
