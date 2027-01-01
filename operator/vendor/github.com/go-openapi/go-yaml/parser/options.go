@@ -38,6 +38,9 @@ type options struct {
 	jsonSyntax           bool
 	laxTags              bool
 	laxIndent            bool
+
+	// firstLine numbers the first line of the source, from 1. 0 stands for 1. See [WithFirstLine].
+	firstLine int
 }
 
 // WithComments keeps a document's comments on the tree.
@@ -239,6 +242,16 @@ func WithAnchors(anchors map[string]ast.Node) Option {
 // the walk hands over only the stream's own nodes, and a declared anchor is never one of them.
 func (p *Parser) DeclaredAnchors() map[string]ast.Node {
 	return p.anchors.declared
+}
+
+// WithFirstLine numbers the first line of the source n instead of 1.
+//
+// Use it to parse a part of a longer text: the positions of the nodes and of the errors then give the lines of that
+// text. [token.Position.Offset] still counts from the start of the source.
+func WithFirstLine(n int) Option {
+	return func(p *Parser) {
+		p.opts.firstLine = n
+	}
 }
 
 // WithLaxTags keeps the text of a scalar whose tag does not apply to it, instead of rejecting the document.

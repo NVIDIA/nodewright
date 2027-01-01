@@ -16,6 +16,7 @@ import (
 	"github.com/go-openapi/go-yaml/codec/internal/codecutils"
 	yamlerrors "github.com/go-openapi/go-yaml/errors"
 	"github.com/go-openapi/go-yaml/internal/limits"
+	"github.com/go-openapi/go-yaml/internal/merges"
 	"github.com/go-openapi/go-yaml/internal/nocopy"
 	"github.com/go-openapi/go-yaml/internal/parserpool"
 	"github.com/go-openapi/go-yaml/parser"
@@ -473,10 +474,8 @@ type tokenMapFrame struct {
 	// against them. The mapping's own keys are not here: the parse recorded them for its duplicate check, and
 	// parser.Closing.HoldsKey reads them. A mapping with no "<<" records nothing at all.
 	brought []string
-	// merged holds the run of tokens brought in by each "<<" of this mapping, earliest first, and mergedKeys the
-	// records of each run's keys.
-	merged     [][]JSONToken
-	mergedKeys [][]keyRecord
+	// sources holds the tokens of each source named by a "<<" of this mapping, in document order.
+	sources []mergeRun
 	// keyBase indexes the first record of this frame in jsonTokener.written.
 	keyBase int
 	// mergeValue marks the next node handed over as the value of a "<<".
@@ -1485,32 +1484,50 @@ func (t *jsonTokener) mergeClash(held, merged keyRecord) error {
 // treeEntries therefore reads the own entries first, and adds a merged key only
 // when no entry holds that name yet.
 func (t *jsonTokener) treeEntries(n *ast.MappingNode) ([]treeEntry, bool) {
-	var (
-		entries []treeEntry
-		sources []ast.MapNode
-		index   codecutils.NameIndex
-	)
-	held := func(name string) bool {
-		return index.Holds(len(entries), func(i int) string { return entries[i].name }, name)
+	f := treeFold{tokener: t}
+	sources, err := f.read(n, false)
+	if err == nil {
+		err = merges.Fold(sources, func(src ast.MapNode) ([]ast.MapNode, error) { return f.read(src, true) })
 	}
-
-	// A mapping the walk handed over was checked for repeats as it closed. One read whole was not: collectMerge
-	// keeps "<<: &a {x: 1, x: 2}" for its Leave, so the walk never entered the mapping, and ToJSON wrote {"x":1}
-	// where the decoders refuse it. The check is repeated here for every mapping written from the tree.
-	if err := astutils.RefuseDuplicateKeys(n); err != nil {
+	if err != nil {
 		t.fail(err)
 
 		return nil, false
 	}
 
-	for _, entry := range n.Values {
+	return f.entries, true
+}
+
+// treeFold holds the members collected for one object, and the index of their names.
+type treeFold struct {
+	tokener *jsonTokener
+	entries []treeEntry
+	index   codecutils.NameIndex
+}
+
+func (f *treeFold) at(name string) int {
+	return f.index.Index(len(f.entries), func(i int) string { return f.entries[i].name }, name)
+}
+
+// read adds to f the entries written in n under a name that f does not hold, and returns the sources n merges.
+// merged is false for the mapping being written, and true for a source.
+func (f *treeFold) read(n ast.MapNode, merged bool) ([]ast.MapNode, error) {
+	// A mapping the walk handed over was checked for repeats as it closed. One read whole was not: collectMerge
+	// keeps "<<: &a {x: 1, x: 2}" for its Leave, so the walk never entered the mapping, and ToJSON wrote {"x":1}
+	// where the decoders refuse it. The check is repeated here for every mapping written from the tree.
+	if node, isNode := n.(ast.Node); isNode {
+		if err := astutils.RefuseDuplicateKeys(node); err != nil {
+			return nil, err
+		}
+	}
+
+	var sources []ast.MapNode
+	for _, entry := range astutils.EntriesOf(n) {
 		merge := ast.MergeOf(entry)
 		if merge.Verdict != ast.NotAMerge {
 			// As collectMerge does for a "<<" the walk hands over.
 			if err := mergeTagError(entry.Value, func(a *ast.AliasNode) ast.Node { return a.Target }); err != nil {
-				t.fail(err)
-
-				return nil, false
+				return nil, err
 			}
 		}
 		switch merge.Verdict {
@@ -1522,12 +1539,18 @@ func (t *jsonTokener) treeEntries(n *ast.MappingNode) ([]treeEntry, bool) {
 			if offender == nil {
 				offender = merge.Offender
 			}
-			t.fail(yamlerrors.NewUnexpectedNodeType(offender.Type(), ast.MappingType, offender.GetToken()))
 
-			return nil, false
+			return nil, yamlerrors.NewUnexpectedNodeType(offender.Type(), ast.MappingType, offender.GetToken())
 		default:
-			name, kind := t.keyName(entry.Key)
-			if held(name) {
+			name, kind := f.tokener.keyName(entry.Key)
+			one := treeEntry{name: name, value: entry.Value, kind: kind, at: entry.Key.GetToken()}
+			at := f.at(name)
+			if at < 0 {
+				f.entries = append(f.entries, one)
+
+				continue
+			}
+			if !merged {
 				// A repeat allowed by the parse: the first entry with a name is
 				// kept. A repeat the parse did not allow returned an error when
 				// the mapping was first walked. The tokens parse under
@@ -1535,55 +1558,14 @@ func (t *jsonTokener) treeEntries(n *ast.MappingNode) ([]treeEntry, bool) {
 				// write one member, so the names match the record.
 				continue
 			}
-			entries = append(entries, treeEntry{name: name, value: entry.Value, kind: kind, at: entry.Key.GetToken()})
-		}
-	}
-
-	for _, src := range sources {
-		merged, ok := t.mergedEntries(src)
-		if !ok {
-			return nil, false
-		}
-		for _, entry := range merged {
-			at := index.Index(len(entries), func(i int) string { return entries[i].name }, entry.name)
-			if at < 0 {
-				entries = append(entries, entry)
-
-				continue
-			}
-			first := keyRecord{name: entries[at].name, kind: entries[at].kind, at: entryAt(entries[at])}
-			if err := t.mergeClash(first, keyRecord{name: entry.name, kind: entry.kind, at: entryAt(entry)}); err != nil {
-				t.fail(err)
-
-				return nil, false
+			first := keyRecord{name: f.entries[at].name, kind: f.entries[at].kind, at: entryAt(f.entries[at])}
+			if err := f.tokener.mergeClash(first, keyRecord{name: name, kind: kind, at: entryAt(one)}); err != nil {
+				return nil, err
 			}
 		}
 	}
 
-	return entries, true
-}
-
-// mergedEntries returns the members a merge source brings in. A mapping is read through treeEntries, so a "<<" of
-// its own brings its sources in after its own entries: "c: &c {<<: *a}" over "d: *c", where a merges {x: 1}, writes
-// d as {"y":2,"x":1}. Read entry by entry, a's "<<" came out as a member, {"<<":{"x":1},"y":2}.
-func (t *jsonTokener) mergedEntries(src ast.MapNode) ([]treeEntry, bool) {
-	if m, isMapping := src.(*ast.MappingNode); isMapping {
-		return t.treeEntries(m)
-	}
-	if node, isNode := src.(ast.Node); isNode {
-		if err := astutils.RefuseDuplicateKeys(node); err != nil {
-			t.fail(err)
-
-			return nil, false
-		}
-	}
-	var entries []treeEntry
-	for _, entry := range astutils.EntriesOf(src) {
-		name, kind := t.keyName(entry.Key)
-		entries = append(entries, treeEntry{name: name, value: entry.Value, kind: kind, at: entry.Key.GetToken()})
-	}
-
-	return entries, true
+	return sources, nil
 }
 
 // standsForAKey reports whether the node at is a mapping key, or a node inside
@@ -1909,7 +1891,7 @@ func (t *jsonTokener) collectMerge(node ast.Node, at parser.Cursor) error {
 		if frame.mergeSeq < 0 {
 			frame.mergeValue = false
 		}
-		t.inPlace = append(t.inPlace, inPlaceSource{held: t.buffer, depth: at.Depth(), owner: len(t.maps) - 1})
+		t.inPlace = append(t.inPlace, inPlaceSource{held: t.buffer, depth: at.Depth()})
 		t.buffer = new([]JSONToken)
 		t.open(JSONObjectStart, astutils.NodeAt(n))
 		t.pushMap(nil)
@@ -2016,8 +1998,7 @@ func (t *jsonTokener) collectRun(write func() []treeEntry) {
 		for i, e := range entries {
 			keys[i] = keyRecord{name: e.name, kind: e.kind, at: entryAt(e)}
 		}
-		t.maps[owner].merged = append(t.maps[owner].merged, run)
-		t.maps[owner].mergedKeys = append(t.maps[owner].mergedKeys, keys)
+		t.maps[owner].sources = append(t.maps[owner].sources, mergeRun{tokens: run, keys: keys})
 	}
 }
 
@@ -2039,7 +2020,15 @@ func (t *jsonTokener) closeMapping(at parser.Closing, end *token.Token) {
 		t.emit(f.pending)
 	}
 	frame := t.maps[len(t.maps)-1]
+	// The slot keeps nothing but the brought slice, which pushMap reuses: a run left here lives as long as the walk.
+	t.maps[len(t.maps)-1] = tokenMapFrame{brought: frame.brought}
 	t.maps = t.maps[:len(t.maps)-1]
+
+	if n := len(t.inPlace); n > 0 && at.Depth() == t.inPlace[n-1].depth {
+		t.closeInPlace(frame, end)
+
+		return
+	}
 
 	var (
 		index codecutils.NameIndex
@@ -2049,9 +2038,10 @@ func (t *jsonTokener) closeMapping(at parser.Closing, end *token.Token) {
 		return index.Holds(len(frame.brought), func(i int) string { return frame.brought[i] }, name)
 	}
 	heldAt := func(i int) string { return t.written[frame.keyBase+i].name }
-	for r, run := range frame.merged {
+	err := merges.Fold(frame.sources, func(one mergeRun) ([]mergeRun, error) {
 		var (
-			keys    = frame.mergedKeys[r]
+			run     = one.tokens
+			keys    = one.keys
 			ofRun   codecutils.NameIndex
 			keyAtOf = func(i int) string { return keys[i].name }
 		)
@@ -2067,10 +2057,7 @@ func (t *jsonTokener) closeMapping(at parser.Closing, end *token.Token) {
 			if at.HoldsKey(member.key) || brought(member.key) {
 				if i := held.Index(len(t.written)-frame.keyBase, heldAt, member.key); i >= 0 {
 					if err := t.mergeClash(t.written[frame.keyBase+i], merged); err != nil {
-						t.fail(err)
-						t.written = t.written[:frame.keyBase]
-
-						return
+						return nil, err
 					}
 				}
 
@@ -2082,35 +2069,50 @@ func (t *jsonTokener) closeMapping(at parser.Closing, end *token.Token) {
 				t.emit(tok)
 			}
 		}
-	}
-	var runKeys []keyRecord
-	if n := len(t.inPlace); n > 0 && at.Depth() == t.inPlace[n-1].depth {
-		runKeys = slices.Clone(t.written[frame.keyBase:])
+
+		return one.sources, nil
+	})
+	if err != nil {
+		t.fail(err)
+		t.written = t.written[:frame.keyBase]
+
+		return
 	}
 	t.written = t.written[:frame.keyBase]
 
 	t.close(JSONObjectEnd, t.closeAt(end))
+}
 
-	if n := len(t.inPlace); n > 0 && at.Depth() == t.inPlace[n-1].depth {
-		source := t.inPlace[n-1]
-		t.inPlace = t.inPlace[:n-1]
-		t.countMerged(1 + frame.entries)
-		run := *t.buffer
-		t.buffer = source.held
-		if source.owner >= 0 && source.owner < len(t.maps) && !t.stopped {
-			owner := &t.maps[source.owner]
-			owner.merged = append(owner.merged, run)
-			owner.mergedKeys = append(owner.mergedKeys, runKeys)
-		}
+// closeInPlace ends a "<<" source written in place, and stores the tokens of its own entries for the mapping it merges
+// into, with its sources beside them. Writing the sources here would copy them again at each closing brace.
+func (t *jsonTokener) closeInPlace(frame tokenMapFrame, end *token.Token) {
+	keys := slices.Clone(t.written[frame.keyBase:])
+	t.written = t.written[:frame.keyBase]
+	t.close(JSONObjectEnd, t.closeAt(end))
+
+	source := t.inPlace[len(t.inPlace)-1]
+	t.inPlace = t.inPlace[:len(t.inPlace)-1]
+	t.countMerged(1 + frame.entries)
+	run := mergeRun{tokens: *t.buffer, keys: keys, sources: frame.sources}
+	t.buffer = source.held
+	if owner := t.frame(); owner != nil && !t.stopped {
+		owner.sources = append(owner.sources, run)
 	}
 }
 
+// mergeRun holds the tokens of the entries a merge source writes itself, and the records of their keys. sources holds
+// the sources it merges in turn, for a source written in place.
+type mergeRun struct {
+	tokens  []JSONToken
+	keys    []keyRecord
+	sources []mergeRun
+}
+
 // inPlaceSource records a "<<" source written in place while its tokens are collected: the buffer it replaced, its
-// depth, and the index in maps of the mapping it merges into.
+// depth.
 type inPlaceSource struct {
 	held  *[]JSONToken
 	depth int
-	owner int
 }
 
 // jsonTokenMember describes one member of a collected object run. It holds the member's name key, and the range

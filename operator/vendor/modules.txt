@@ -74,17 +74,19 @@ github.com/go-openapi/core/json/lexers/internal/scan
 github.com/go-openapi/core/json/lexers/token
 github.com/go-openapi/core/json/stores/values
 github.com/go-openapi/core/json/types
-# github.com/go-openapi/go-yaml v0.0.8
+# github.com/go-openapi/go-yaml v0.1.0
 ## explicit; go 1.26.0
 github.com/go-openapi/go-yaml/ast
 github.com/go-openapi/go-yaml/codec
 github.com/go-openapi/go-yaml/codec/internal/astutils
 github.com/go-openapi/go-yaml/codec/internal/codecutils
+github.com/go-openapi/go-yaml/codec/internal/docsplit
 github.com/go-openapi/go-yaml/codec/internal/structfields
 github.com/go-openapi/go-yaml/errors
 github.com/go-openapi/go-yaml/internal/excerpt
 github.com/go-openapi/go-yaml/internal/format
 github.com/go-openapi/go-yaml/internal/limits
+github.com/go-openapi/go-yaml/internal/merges
 github.com/go-openapi/go-yaml/internal/nocopy
 github.com/go-openapi/go-yaml/internal/parserpool
 github.com/go-openapi/go-yaml/internal/probe
@@ -102,7 +104,7 @@ github.com/go-openapi/go-yaml/token
 ## explicit; go 1.26.0
 github.com/go-openapi/jsonpointer
 github.com/go-openapi/jsonpointer/jsonname
-# github.com/go-openapi/jsonreference v1.0.4
+# github.com/go-openapi/jsonreference v1.0.5
 ## explicit; go 1.26.0
 github.com/go-openapi/jsonreference
 github.com/go-openapi/jsonreference/internal
