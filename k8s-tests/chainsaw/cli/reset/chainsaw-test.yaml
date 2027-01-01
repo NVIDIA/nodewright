@@ -59,9 +59,11 @@ spec:
     - script:
         timeout: 30s
         content: |
+          set -eu
           kubectl patch nodewright cli-reset-test --subresource=status --type=merge \
-            -p '{"status":{"configUpdates":{"cli-reset-pkg":["game.properties"]}}}'
+            -p '{"status":{"configUpdates":{"cli-reset-pkg":["game.properties"]},"nodeOrderFinished":"5-6"}}'
           test -n "$(kubectl get nodewright cli-reset-test -o jsonpath='{.status.configUpdates}')"
+          test -n "$(kubectl get nodewright cli-reset-test -o jsonpath='{.status.nodeOrderFinished}')"
 
   # Step 4: Confirm so a broken dry run cannot pass by aborting at the prompt on EOF.
   - name: dry-run-preserves-config-updates

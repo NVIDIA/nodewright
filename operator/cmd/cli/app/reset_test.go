@@ -529,17 +529,17 @@ var _ = Describe("Reset Command", func() {
 		})
 	})
 
-	// Keys recorded by earlier config changes make the next full cycle skip the package's
-	// own interrupt, so a full reset has to clear them (issue #776).
-	Describe("config updates", func() {
+	Describe("NodeWright status", func() {
 		var (
 			fakeKube   *fake.Clientset
 			mockNSRes  *mockdynamic.NamespaceableResourceInterface
+			nodeWright *unstructured.Unstructured
 			kubeClient *client.Client
 			cliCtx     *context.CLIContext
 			cmd        *cobra.Command
 		)
 		const name = "demo"
+		const orderPatch = `{"status":{"nodeOrderOffset":0,"nodePriority":null,"nodeOrderFinished":null}}`
 		const clearPatch = `{"status":{"configUpdates":null}}`
 
 		BeforeEach(func() {
@@ -549,10 +549,10 @@ var _ = Describe("Reset Command", func() {
 			mockDynamic.On("Resource", schema.GroupVersionResource{
 				Group: "nodewright.nvidia.com", Version: "v1alpha1", Resource: "nodewrights",
 			}).Return(mockNSRes)
-			u := &unstructured.Unstructured{}
-			u.SetName(name)
-			u.SetAnnotations(map[string]string{"nodewright.nvidia.com/version": "v0.15.0"})
-			mockNSRes.On("Get", mock.Anything, name, mock.Anything, mock.Anything).Return(u, nil)
+			nodeWright = &unstructured.Unstructured{Object: map[string]any{}}
+			nodeWright.SetName(name)
+			nodeWright.SetAnnotations(map[string]string{"nodewright.nvidia.com/version": "v0.15.0"})
+			mockNSRes.On("Get", mock.Anything, name, mock.Anything, mock.Anything).Return(nodeWright, nil)
 			mockNSRes.On("Patch", mock.Anything, name, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 				Return(&unstructured.Unstructured{}, nil).Maybe()
 			kubeClient = client.NewWithClientsAndConfig(fakeKube, mockDynamic, nil)
@@ -576,6 +576,8 @@ var _ = Describe("Reset Command", func() {
 			return false
 		}
 
+		// Keys recorded by earlier config changes make the next full cycle skip the package's
+		// own interrupt, so a full reset has to clear them (issue #776).
 		It("clears Status.ConfigUpdates on a full reset", func() {
 			opts := &resetOptions{confirm: true}
 			Expect(runReset(gocontext.Background(), cmd, kubeClient, name, opts, cliCtx)).To(Succeed())
@@ -583,14 +585,32 @@ var _ = Describe("Reset Command", func() {
 			Expect(patchedWith(clearPatch)).To(BeTrue())
 		})
 
-		It("clears it even when batch state is preserved", func() {
+		DescribeTable("clears the node ordering state", func(compartments map[string]any) {
+			nodeWright.Object["status"] = map[string]any{"compartmentStatuses": compartments}
+			opts := &resetOptions{confirm: true}
+			Expect(runReset(gocontext.Background(), cmd, kubeClient, name, opts, cliCtx)).To(Succeed())
+
+			Expect(patchedWith(orderPatch)).To(BeTrue())
+		},
+			Entry("with compartment statuses", map[string]any{"default": map[string]any{}}),
+			Entry("without compartment statuses", map[string]any{}),
+		)
+
+		It("leaves the node ordering state alone when batch state is preserved", func() {
+			opts := &resetOptions{confirm: true, skipBatchReset: true}
+			Expect(runReset(gocontext.Background(), cmd, kubeClient, name, opts, cliCtx)).To(Succeed())
+
+			Expect(patchedWith(orderPatch)).To(BeFalse())
+		})
+
+		It("clears Status.ConfigUpdates even when batch state is preserved", func() {
 			opts := &resetOptions{confirm: true, skipBatchReset: true}
 			Expect(runReset(gocontext.Background(), cmd, kubeClient, name, opts, cliCtx)).To(Succeed())
 
 			Expect(patchedWith(clearPatch)).To(BeTrue())
 		})
 
-		It("leaves it alone when resetting a node fails", func() {
+		It("leaves Status.ConfigUpdates alone when resetting a node fails", func() {
 			fakeKube.PrependReactor("patch", "nodes", func(ktesting.Action) (bool, runtime.Object, error) {
 				return true, nil, fmt.Errorf("apiserver unreachable")
 			})

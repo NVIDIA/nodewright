@@ -21,8 +21,10 @@ package wrapper
 import (
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/NVIDIA/nodewright/operator/api/nodewright/v1alpha1"
 	"github.com/NVIDIA/nodewright/operator/internal/version"
@@ -273,46 +275,132 @@ func (s *Skyhook) Migrate(logger logr.Logger) error {
 	return nil
 }
 
-// RemoveNodePriority removes a node from NodePriority and increments NodeOrderOffset.
-// If the node is not in NodePriority, this is a no-op (offset is not bumped).
-func (s *Skyhook) RemoveNodePriority(name string) {
-	if s.Status.NodePriority == nil {
-		return
+// AddNodePriorities picks nodes for work. Nodes already picked keep their entry and order; the rest
+// are ordered after them, by name.
+func (s *Skyhook) AddNodePriorities(names []string, now metav1.Time) {
+	if len(s.Status.NodePriority) == 0 {
+		// A CLI that does not know this field leaves it set when it clears NodePriority.
+		s.Status.NodeOrderFinished = ""
 	}
+
+	// The apiserver keeps whole seconds and nodes with equal times are ordered by name, so new
+	// nodes need a later second than every picked node or they could sort ahead of one.
+	picked := now.Rfc3339Copy()
+	for _, t := range s.Status.NodePriority {
+		if !t.Before(&picked) {
+			picked = metav1.NewTime(t.Add(time.Second)).Rfc3339Copy()
+		}
+	}
+
+	for _, name := range names {
+		if _, ok := s.Status.NodePriority[name]; ok {
+			continue
+		}
+		if s.Status.NodePriority == nil {
+			s.Status.NodePriority = make(map[string]metav1.Time)
+		}
+		s.Status.NodePriority[name] = picked
+		s.Updated = true
+	}
+}
+
+// RemoveNodePriority removes a node from NodePriority and increments NodeOrderOffset. The order of
+// every other node stays the same. If the node is not in NodePriority, this is a no-op (offset is
+// not bumped).
+func (s *Skyhook) RemoveNodePriority(name string) {
 	if _, ok := s.Status.NodePriority[name]; !ok {
 		return
 	}
+	order := s.NodeOrder(name)
+	finished, count := s.finishedNodeOrders()
+	lowest := s.Status.NodeOrderOffset - count
+
+	at, _ := slices.BinarySearchFunc(finished, order, func(r orderRange, order int) int { return r.first - order })
+	finished = slices.Insert(finished, at, orderRange{first: order, last: order})
+	if next := at + 1; next < len(finished) && finished[next].first == order+1 {
+		finished[at].last = finished[next].last
+		finished = slices.Delete(finished, next, next+1)
+	}
+	if prev := at - 1; prev >= 0 && finished[prev].last == order-1 {
+		finished[prev].last = finished[at].last
+		finished = slices.Delete(finished, at, at+1)
+	}
+	if finished[0].first == lowest {
+		finished = finished[1:]
+	}
+
+	s.setFinishedNodeOrders(finished)
 	delete(s.Status.NodePriority, name)
 	s.Status.NodeOrderOffset++
 	s.Updated = true
 }
 
-// NodeOrder returns the monotonic order for a node based on its position in
-// NodePriority (sorted by timestamp, name tiebreaker) plus NodeOrderOffset.
-// Returns 0 if the node is not found in NodePriority.
+// NodeOrder returns the monotonic order for a node: its position in NodePriority (sorted by
+// timestamp, name tiebreaker), counted from the lowest order still in use and skipping the orders
+// in NodeOrderFinished. Returns 0 if the node is not found in NodePriority.
 func (s *Skyhook) NodeOrder(nodeName string) int {
-	if s.Status.NodePriority == nil {
+	picked, ok := s.Status.NodePriority[nodeName]
+	if !ok {
 		return 0
 	}
+	finished, count := s.finishedNodeOrders()
+	order := s.Status.NodeOrderOffset - count
+	for name, t := range s.Status.NodePriority {
+		if t.Before(&picked) || (t.Equal(&picked) && name < nodeName) {
+			order++
+		}
+	}
+	for _, r := range finished {
+		if r.first > order {
+			break
+		}
+		order += r.last - r.first + 1
+	}
+	return order
+}
 
-	type entry struct {
-		name string
-		time metav1.Time
+// orderRange is a run of consecutive node orders, both ends included.
+type orderRange struct {
+	first, last int
+}
+
+// finishedNodeOrders returns the ranges in NodeOrderFinished and how many orders they hold. It
+// returns none when they hold more than NodeOrderOffset counts: a CLI that does not know the field
+// has reset the offset without clearing them.
+func (s *Skyhook) finishedNodeOrders() ([]orderRange, int) {
+	if s.Status.NodeOrderFinished == "" {
+		return nil, 0
 	}
-	entries := make([]entry, 0, len(s.Status.NodePriority))
-	for n, t := range s.Status.NodePriority {
-		entries = append(entries, entry{n, t})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if !entries[i].time.Equal(&entries[j].time) {
-			return entries[i].time.Before(&entries[j].time)
+	parts := strings.Split(s.Status.NodeOrderFinished, ",")
+	ranges := make([]orderRange, 0, len(parts))
+	count := 0
+	for _, part := range parts {
+		low, high, isRange := strings.Cut(part, "-")
+		if !isRange {
+			high = low
 		}
-		return entries[i].name < entries[j].name
-	})
-	for i, e := range entries {
-		if e.name == nodeName {
-			return s.Status.NodeOrderOffset + i
+		first, firstErr := strconv.Atoi(low)
+		last, lastErr := strconv.Atoi(high)
+		if firstErr != nil || lastErr != nil || last < first {
+			return nil, 0
 		}
+		ranges = append(ranges, orderRange{first: first, last: last})
+		count += last - first + 1
 	}
-	return 0
+	if count > s.Status.NodeOrderOffset {
+		return nil, 0
+	}
+	return ranges, count
+}
+
+func (s *Skyhook) setFinishedNodeOrders(ranges []orderRange) {
+	parts := make([]string, 0, len(ranges))
+	for _, r := range ranges {
+		part := strconv.Itoa(r.first)
+		if r.last > r.first {
+			part += "-" + strconv.Itoa(r.last)
+		}
+		parts = append(parts, part)
+	}
+	s.Status.NodeOrderFinished = strings.Join(parts, ",")
 }

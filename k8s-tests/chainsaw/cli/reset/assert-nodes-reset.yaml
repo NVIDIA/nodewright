@@ -38,3 +38,4 @@ metadata:
   name: cli-reset-test
 status:
   (nodeOrderOffset || `0`): 0
+  (nodeOrderFinished || ''): ''

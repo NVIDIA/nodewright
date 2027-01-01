@@ -271,7 +271,7 @@ kubectl nodewright reset gpu-init --package pkg1:1.0 --confirm --skip-batch-rese
 | `--skip-batch-reset` | Skip resetting deployment policy batch state |
 | `--package <name>[:<version>]` | Reset only this package's state on each node |
 
-> **Note:** By default, `reset` also resets the deployment policy batch state so the next rollout starts from batch 1, and clears node ordering state (`NodeOrderOffset` and `NodePriority`) so `SKYHOOK_NODE_ORDER` restarts from `0`. Use `--skip-batch-reset` to preserve the existing batch and ordering state.
+> **Note:** By default, `reset` also resets the deployment policy batch state so the next rollout starts from batch 1, and clears node ordering state (`NodeOrderOffset`, `NodePriority` and `NodeOrderFinished`) so `SKYHOOK_NODE_ORDER` restarts from `0`. Use `--skip-batch-reset` to preserve the existing batch and ordering state.
 >
 > **Note:** During a non-dry-run reset, `reset` attempts to clear the NodeWright's recorded config changes (`Status.ConfigUpdates`) after at least one node reset succeeds and no node-state update error occurs, so the restarted run is not affected by keys left by earlier ConfigMap edits. With `--package` only that package's keys are cleared, and only if no node still holds another version of it. This is independent of `--skip-batch-reset`. If the status patch fails for an error other than `NotFound`, `reset` prints a warning and continues; `NotFound` (the NodeWright no longer exists) is ignored.
 >
@@ -448,7 +448,7 @@ The `deployment-policy reset` command resets the batch processing state for all 
 - Completed and failed node counts
 - Stop flag
 
-It keeps the node ordering state (`NodeOrderOffset` and `NodePriority`), so `SKYHOOK_NODE_ORDER` continues where it left off. `reset` clears it.
+It keeps the node ordering state (`NodeOrderOffset`, `NodePriority` and `NodeOrderFinished`), so `SKYHOOK_NODE_ORDER` continues where it left off. `reset` clears it.
 
 | Flag | Description |
 |------|-------------|

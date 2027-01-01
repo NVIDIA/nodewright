@@ -38,6 +38,7 @@ metadata:
 status:
   nodeOrderOffset: 2
   (length(nodePriority || `{}`)): 0
+  (nodeOrderFinished || ''): ''
 ---
 # Worker2 node complete (d still disabled)
 apiVersion: v1

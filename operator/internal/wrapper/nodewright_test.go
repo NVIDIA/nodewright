@@ -19,6 +19,11 @@
 package wrapper
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math/rand"
+	"slices"
 	"time"
 
 	"github.com/NVIDIA/nodewright/operator/api/nodewright/v1alpha1"
@@ -345,6 +350,141 @@ var _ = Describe("Skyhook wrapper tests", func() {
 
 			Expect(skyhook.NodeOrder("node-a")).To(Equal(0)) // a before b
 			Expect(skyhook.NodeOrder("node-b")).To(Equal(1))
+		})
+
+		It("should not change for the remaining nodes when one is removed", func() {
+			now := metav1.Now()
+			skyhook := &Skyhook{
+				NodeWright: &v1alpha1.NodeWright{
+					Status: v1alpha1.NodeWrightStatus{
+						NodePriority: map[string]metav1.Time{"node-a": now, "node-b": now, "node-c": now},
+					},
+				},
+			}
+
+			skyhook.RemoveNodePriority("node-b")
+			Expect(skyhook.NodeOrder("node-a")).To(Equal(0))
+			Expect(skyhook.NodeOrder("node-c")).To(Equal(2))
+
+			skyhook.RemoveNodePriority("node-c")
+			Expect(skyhook.NodeOrder("node-a")).To(Equal(0))
+		})
+
+		It("should keep the order of nodes picked by an older operator", func() {
+			now := metav1.Now()
+			skyhook := &Skyhook{
+				NodeWright: &v1alpha1.NodeWright{
+					Status: v1alpha1.NodeWrightStatus{
+						NodeOrderOffset: 4,
+						NodePriority:    map[string]metav1.Time{"node-a": now, "node-b": now, "node-c": now},
+					},
+				},
+			}
+
+			skyhook.RemoveNodePriority("node-a")
+			skyhook.AddNodePriorities([]string{"node-0"}, now)
+			Expect(skyhook.NodeOrder("node-b")).To(Equal(5))
+			Expect(skyhook.NodeOrder("node-c")).To(Equal(6))
+			Expect(skyhook.NodeOrder("node-0")).To(Equal(7))
+		})
+
+		It("should restart from 0 when a reset left finished orders behind", func() {
+			skyhook := &Skyhook{
+				NodeWright: &v1alpha1.NodeWright{
+					Status: v1alpha1.NodeWrightStatus{NodeOrderOffset: 7, NodeOrderFinished: "5-6"},
+				},
+			}
+
+			skyhook.Status.NodeOrderOffset = 0
+			skyhook.AddNodePriorities([]string{"node-b", "node-a"}, metav1.Now())
+			Expect(skyhook.Status.NodeOrderFinished).To(BeEmpty())
+			Expect(skyhook.NodeOrder("node-a")).To(Equal(0))
+			Expect(skyhook.NodeOrder("node-b")).To(Equal(1))
+		})
+
+		It("should restart from 0 when a pass saved a pick over a reset that left finished orders behind", func() {
+			now := metav1.Now()
+			skyhook := &Skyhook{
+				NodeWright: &v1alpha1.NodeWright{
+					Status: v1alpha1.NodeWrightStatus{
+						NodePriority:      map[string]metav1.Time{"node-a": now, "node-b": now},
+						NodeOrderFinished: "5-6",
+					},
+				},
+			}
+
+			Expect(skyhook.NodeOrder("node-a")).To(Equal(0))
+			Expect(skyhook.NodeOrder("node-b")).To(Equal(1))
+			skyhook.RemoveNodePriority("node-b")
+			Expect(skyhook.NodeOrder("node-a")).To(Equal(0))
+			Expect(skyhook.Status.NodeOrderFinished).To(Equal("1"))
+		})
+
+		It("should store finished orders as ranges until the lower ones finish", func() {
+			skyhook := &Skyhook{NodeWright: &v1alpha1.NodeWright{}}
+			names := make([]string, 10)
+			for i := range names {
+				names[i] = fmt.Sprintf("node-%d", i)
+			}
+			skyhook.AddNodePriorities(names, metav1.Now())
+
+			for _, step := range []struct {
+				remove   int
+				finished string
+			}{
+				{5, "5"}, {3, "3,5"}, {4, "3-5"}, {6, "3-6"}, {9, "3-6,9"}, {2, "2-6,9"},
+				{0, "2-6,9"}, {1, "9"}, {7, "9"}, {8, ""},
+			} {
+				skyhook.RemoveNodePriority(names[step.remove])
+				Expect(skyhook.Status.NodeOrderFinished).To(Equal(step.finished), "after %d", step.remove)
+			}
+			Expect(skyhook.Status.NodeOrderOffset).To(Equal(10))
+		})
+
+		It("should keep every node's order through picks and removals saved to the apiserver", func() {
+			random := rand.New(rand.NewSource(GinkgoRandomSeed()))
+			skyhook := &Skyhook{NodeWright: &v1alpha1.NodeWright{}}
+			expected := map[string]int{}
+			next := 0
+			now := time.Now()
+
+			for step := range 500 {
+				// Often the same second as the last step, sometimes earlier, as after a leader change.
+				now = now.Add(time.Duration(random.Intn(1500)-300) * time.Millisecond)
+				if random.Intn(4) == 0 {
+					names := []string{}
+					for _, i := range random.Perm(100)[:5] {
+						name := fmt.Sprintf("node-%02d", i)
+						if _, ok := expected[name]; !ok {
+							names = append(names, name)
+						}
+					}
+					skyhook.AddNodePriorities(names, metav1.NewTime(now))
+					slices.Sort(names)
+					for _, name := range names {
+						expected[name] = next
+						next++
+					}
+				} else if len(expected) > 0 {
+					names := slices.Sorted(maps.Keys(expected))
+					name := names[random.Intn(len(names))]
+					skyhook.RemoveNodePriority(name)
+					delete(expected, name)
+				}
+
+				raw, err := json.Marshal(skyhook.Status)
+				Expect(err).ToNot(HaveOccurred())
+				skyhook.Status = v1alpha1.NodeWrightStatus{}
+				Expect(json.Unmarshal(raw, &skyhook.Status)).To(Succeed())
+
+				Expect(skyhook.Status.NodePriority).To(HaveLen(len(expected)))
+				for name, order := range expected {
+					Expect(skyhook.NodeOrder(name)).To(Equal(order), "%s at step %d", name, step)
+				}
+				if len(expected) == 0 {
+					Expect(skyhook.Status.NodeOrderFinished).To(BeEmpty())
+				}
+			}
 		})
 
 		It("should return 0 for node not in priority", func() {

@@ -46,6 +46,10 @@ const (
 	statusLabelPrefix          = v1alpha1.METADATA_PREFIX + "/status_"
 )
 
+// clearNodeOrderPatch is a raw merge patch because the fields are omitempty: a typed one would leave
+// out the zero values.
+const clearNodeOrderPatch = `{"status":{"nodeOrderOffset":0,"nodePriority":null,"nodeOrderFinished":null}}`
+
 // resetOptions holds the options for the reset command
 type resetOptions struct {
 	confirm        bool
@@ -351,7 +355,7 @@ func resetBatchStateForReset(ctx context.Context, cmd *cobra.Command, kubeClient
 	if len(skyhook.Status.CompartmentStatuses) == 0 {
 		// No compartments — use raw patch to clear omitempty fields explicitly
 		if err := utils.PatchSkyhookStatusRaw(ctx, kubeClient.Dynamic(), skyhookName,
-			[]byte(`{"status":{"nodeOrderOffset":0,"nodePriority":null}}`)); err != nil {
+			[]byte(clearNodeOrderPatch)); err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to reset node ordering: %v\n", err)
 		}
 		return
@@ -364,7 +368,7 @@ func resetBatchStateForReset(ctx context.Context, cmd *cobra.Command, kubeClient
 	}
 	// Raw patch to clear the node-ordering fields, which are omitempty too
 	if err := utils.PatchSkyhookStatusRaw(ctx, kubeClient.Dynamic(), skyhookName,
-		[]byte(`{"status":{"nodeOrderOffset":0,"nodePriority":null}}`)); err != nil {
+		[]byte(clearNodeOrderPatch)); err != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to reset node ordering: %v\n", err)
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Batch state reset for NodeWright %q\n", skyhookName)
