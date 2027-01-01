@@ -66,10 +66,10 @@ Use --add to create a fresh nodeState entry for nodes that do not yet have
 one for this package. --add requires --node or --selector so the scope is
 explicit.`,
 		Example: `  # Mark pkg1@1.0 as complete on every tracked node
-  kubectl nodewright update-state gpu-init pkg1 1.0 config complete --confirm
+  kubectl nodewright update-state gpu-init pkg1 1.0 post-interrupt complete --confirm
 
   # Same, but only on one node
-  kubectl nodewright update-state gpu-init pkg1 1.0 config complete --node n1 --confirm
+  kubectl nodewright update-state gpu-init pkg1 1.0 post-interrupt complete --node n1 --confirm
 
   # Create a fresh entry on selected nodes
   kubectl nodewright update-state gpu-init pkg1 1.0 apply in_progress --selector role=gpu --add --confirm`,
@@ -99,8 +99,9 @@ explicit.`,
 }
 
 type updateStateTarget struct {
-	nodeName string
-	nextRaw  string
+	nodeName          string
+	nextRaw           string
+	owesPostInterrupt bool // the entry goes back to config with post-interrupt still to run
 }
 
 func validateUpdateStateArgs(args []string, opts *updateStateOptions) (v1alpha1.Stage, v1alpha1.State, error) {
@@ -210,6 +211,8 @@ func buildUpdateStateTarget(
 			}
 			return updateStateTarget{}, false
 		}
+		// an administrator who marks config complete skips the post-interrupt left over from an earlier interrupt
+		entry.PostInterruptPending = stage == v1alpha1.StageConfig && state != v1alpha1.StateComplete && entry.OwesPostInterrupt()
 		entry.Stage = stage
 		entry.State = state
 		switch stage {
@@ -229,7 +232,7 @@ func buildUpdateStateTarget(
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "node %q: marshaling annotation: %v\n", name, err)
 		return updateStateTarget{}, false
 	}
-	return updateStateTarget{nodeName: name, nextRaw: string(payload)}, true
+	return updateStateTarget{nodeName: name, nextRaw: string(payload), owesPostInterrupt: ns[uniqueName].PostInterruptPending}, true
 }
 
 func runUpdateState(ctx context.Context, cmd *cobra.Command, kubeClient *client.Client, args []string, opts *updateStateOptions, cliCtx *cliContext.CLIContext) error {
@@ -303,6 +306,10 @@ func runUpdateState(ctx context.Context, cmd *cobra.Command, kubeClient *client.
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Nodes to update (%d):\n", len(targets))
 	for _, t := range targets {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  - %s\n", t.nodeName)
+	}
+
+	if slices.ContainsFunc(targets, func(t updateStateTarget) bool { return t.owesPostInterrupt }) {
+		utils.WarnPostInterruptIgnored(ctx, cmd, kubeClient.Kubernetes(), cliCtx.ResolveNamespace(ctx, cmd, kubeClient.Kubernetes()), skyhook)
 	}
 
 	if cliCtx.GlobalFlags.DryRun {

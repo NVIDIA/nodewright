@@ -591,6 +591,14 @@ var _ = Describe("Compartment", func() {
 			Expect(wrapper.HasWorkInFlight(newNode(nil, state), false)).To(BeTrue())
 		})
 
+		It("counts a post-interrupt still owed", func() {
+			state := entry("2.0.0", v1alpha1.StageConfig, v1alpha1.StateInProgress)
+			status := state["demo|2.0.0"]
+			status.PostInterruptPending = true
+			state["demo|2.0.0"] = status
+			Expect(wrapper.HasWorkInFlight(newNode(nil, state), false)).To(BeTrue())
+		})
+
 		It("counts its own cordon but not another NodeWright's", func() {
 			Expect(wrapper.HasWorkInFlight(newNode(map[string]string{v1alpha1.METADATA_PREFIX + "/cordon_lower": "true"}, nil), false)).To(BeTrue())
 			Expect(wrapper.HasWorkInFlight(newNode(map[string]string{v1alpha1.METADATA_PREFIX + "/cordon_higher": "true"}, nil), false)).To(BeFalse())

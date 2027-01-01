@@ -269,6 +269,27 @@ var _ = Describe("Package Rerun Command", func() {
 		})
 	})
 
+	Describe("updateNodeAnnotations from a node that still owes post-interrupt", func() {
+		It("does not let --stage config finish the package without it", func() {
+			const key = "pkg1|1.0"
+			annotation := nodeStateAnnotationKey(testSkyhookNameRerun)
+			ref := v1alpha1.PackageRef{Name: "pkg1", Version: "1.0"}
+			pkg := v1alpha1.Package{PackageRef: ref, Interrupt: &v1alpha1.Interrupt{Type: v1alpha1.REBOOT}}
+			state := v1alpha1.NodeState{key: {Name: "pkg1", Version: "1.0", Stage: v1alpha1.StagePostInterrupt, State: v1alpha1.StateErroring}}
+			fakeKube := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}})
+			kubeClient := client.NewWithClientsAndConfig(fakeKube, &mockdynamic.Interface{}, nil)
+			_, errs := updateNodeAnnotations(gocontext.Background(), kubeClient, []string{"n1"}, map[string]v1alpha1.NodeState{"n1": state}, key, annotation, true, &rerunOptions{stage: "config"})
+			Expect(errs).To(BeEmpty())
+
+			got, err := fakeKube.CoreV1().Nodes().Get(gocontext.Background(), "n1", metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			var ns v1alpha1.NodeState
+			Expect(json.Unmarshal([]byte(got.Annotations[annotation]), &ns)).To(Succeed())
+			ns.Upsert(ref, "", v1alpha1.StateComplete, v1alpha1.StageConfig, 0, "")
+			Expect(ns.IsPackageComplete(pkg, nil, map[string][]string{"pkg1": {"plain.conf"}})).To(BeFalse())
+		})
+	})
+
 	Describe("printRerunResults", func() {
 		var (
 			cmd    *cobra.Command
@@ -435,6 +456,38 @@ var _ = Describe("Package Rerun Command", func() {
 			Expect(output.String()).To(ContainSubstring("dry-run"))
 			Expect(output.String()).To(ContainSubstring("No changes applied"))
 		})
+
+		DescribeTable("warns about an operator that may not handle post-interrupt as asked",
+			func(stage string, state v1alpha1.State, warning string) {
+				mockDynamic.On("Resource", skyhookGVR).Return(mockNSRes)
+				mockNSRes.On("Get", mock.Anything, testSkyhookNameRerun, mock.Anything).Return(createSkyhookUnstructured(), nil)
+				raw, err := json.Marshal(v1alpha1.NodeState{
+					"pkg1|1.0.0": {Name: "pkg1", Version: "1.0.0", Stage: v1alpha1.StagePostInterrupt, State: state},
+				})
+				Expect(err).NotTo(HaveOccurred())
+				_, err = fakeKube.CoreV1().Nodes().Create(gocontext.Background(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+					Name:        "node1",
+					Annotations: map[string]string{"nodewright.nvidia.com/nodeState_my-skyhook": string(raw)},
+				}}, metav1.CreateOptions{})
+				Expect(err).NotTo(HaveOccurred())
+
+				cmd := &cobra.Command{}
+				stderr := &bytes.Buffer{}
+				cmd.SetOut(&bytes.Buffer{})
+				cmd.SetErr(stderr)
+				opts := &rerunOptions{skyhookName: testSkyhookNameRerun, nodes: []string{"node1"}, stage: stage, confirm: true}
+				Expect(rerunPackage(gocontext.Background(), cmd, kubeClient, "pkg1", opts, context.NewCLIContext(nil))).To(Succeed())
+				if warning == "" {
+					Expect(stderr.String()).NotTo(ContainSubstring("Warning"))
+				} else {
+					Expect(stderr.String()).To(ContainSubstring(warning))
+				}
+			},
+			Entry("config, post-interrupt unfinished", "config", v1alpha1.StateErroring, "post-interrupt is still owed"),
+			Entry("config, post-interrupt already done", "config", v1alpha1.StateComplete, ""),
+			Entry("post-interrupt", "post-interrupt", v1alpha1.StateErroring, "cannot rerun post-interrupt on its own"),
+			Entry("from the start", "", v1alpha1.StateErroring, ""),
+		)
 
 		It("should abort when user declines confirmation", func() {
 			mockDynamic.On("Resource", skyhookGVR).Return(mockNSRes)

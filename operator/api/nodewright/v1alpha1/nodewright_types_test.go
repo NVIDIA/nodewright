@@ -316,6 +316,83 @@ var _ = Describe("NodeState", func() {
 		})
 	})
 
+	Describe("owed post-interrupt", func() {
+		ref := PackageRef{Name: "foo", Version: "1.0.0"}
+		withReboot := Package{PackageRef: ref, Interrupt: &Interrupt{Type: REBOOT}}
+		unmatched := map[string][]string{"foo": {"app.conf"}}
+		noMatch := map[string][]*Interrupt{}
+		entry := func(stage Stage, state State) NodeState {
+			return NodeState{"foo|1.0.0": {Name: "foo", Version: "1.0.0", Image: "img", Stage: stage, State: state}}
+		}
+
+		DescribeTable("a config reset owes post-interrupt only between the interrupt and the end of post-interrupt",
+			func(stage Stage, state State, owed bool) {
+				ns := entry(stage, state)
+				ns.Upsert(ref, "img", StateInProgress, StageConfig, 0, "")
+				Expect(ns["foo|1.0.0"].PostInterruptPending).To(Equal(owed))
+
+				ns.Upsert(ref, "img", StateComplete, StageConfig, 0, "")
+				Expect(ns.IsPackageComplete(withReboot, noMatch, unmatched)).To(Equal(!owed))
+				if owed {
+					Expect(*ns.NextStage(&withReboot, noMatch, unmatched)).To(Equal(StagePostInterrupt))
+				} else {
+					Expect(ns.NextStage(&withReboot, noMatch, unmatched)).To(BeNil())
+				}
+			},
+			Entry("interrupt complete", StageInterrupt, StateComplete, true),
+			Entry("post-interrupt running", StagePostInterrupt, StateInProgress, true),
+			Entry("post-interrupt erroring", StagePostInterrupt, StateErroring, true),
+			Entry("post-interrupt complete", StagePostInterrupt, StateComplete, false),
+			Entry("config complete", StageConfig, StateComplete, false),
+		)
+
+		It("survives a second config reset and clears once post-interrupt runs", func() {
+			ns := entry(StagePostInterrupt, StateErroring)
+			ns.Upsert(ref, "img", StateInProgress, StageConfig, 0, "")
+			ns.Upsert(ref, "img", StateErroring, StageConfig, 0, "")
+			ns.Upsert(ref, "img", StateInProgress, StageConfig, 0, "")
+			Expect(ns["foo|1.0.0"].PostInterruptPending).To(BeTrue())
+
+			ns.Upsert(ref, "img", StateInProgress, StagePostInterrupt, 0, "")
+			Expect(ns["foo|1.0.0"].PostInterruptPending).To(BeFalse())
+			ns.Upsert(ref, "img", StateComplete, StagePostInterrupt, 0, "")
+			Expect(ns.IsPackageComplete(withReboot, noMatch, unmatched)).To(BeTrue())
+		})
+
+		It("runs a matching configInterrupt first", func() {
+			ns := entry(StagePostInterrupt, StateErroring)
+			ns.Upsert(ref, "img", StateInProgress, StageConfig, 0, "")
+			ns.Upsert(ref, "img", StateComplete, StageConfig, 0, "")
+			matched := map[string][]*Interrupt{"foo": {{Type: SERVICE}}}
+			Expect(*ns.NextStage(&withReboot, matched, unmatched)).To(Equal(StageInterrupt))
+		})
+
+		It("survives an interrupt that another config change cuts short", func() {
+			ns := entry(StagePostInterrupt, StateErroring)
+			ns.Upsert(ref, "img", StateInProgress, StageConfig, 0, "")
+			ns.Upsert(ref, "img", StateComplete, StageConfig, 0, "")
+			ns.Upsert(ref, "img", StateInProgress, StageInterrupt, 0, "")
+			Expect(ns["foo|1.0.0"].PostInterruptPending).To(BeTrue())
+
+			ns.Upsert(ref, "img", StateInProgress, StageConfig, 0, "")
+			ns.Upsert(ref, "img", StateComplete, StageConfig, 0, "")
+			Expect(ns.IsPackageComplete(withReboot, noMatch, unmatched)).To(BeFalse())
+			Expect(*ns.NextStage(&withReboot, noMatch, unmatched)).To(Equal(StagePostInterrupt))
+		})
+
+		It("is dropped by a fresh apply", func() {
+			ns := entry(StagePostInterrupt, StateErroring)
+			ns.Upsert(ref, "img", StateInProgress, StageConfig, 0, "")
+			ns.UpsertOwing(ref, "img", StateInProgress, StageApply, 0, "", true)
+			Expect(ns["foo|1.0.0"].PostInterruptPending).To(BeFalse())
+		})
+
+		It("reads an entry already finished at config before the field existed as complete", func() {
+			ns := entry(StageConfig, StateComplete)
+			Expect(ns.IsPackageComplete(withReboot, noMatch, unmatched)).To(BeTrue())
+		})
+	})
+
 	Describe("RemoveState", func() {
 		It("should report no change when the state map is nil", func() {
 			var ns NodeState

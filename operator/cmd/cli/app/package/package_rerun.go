@@ -23,6 +23,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -191,6 +192,18 @@ func rerunPackage(ctx context.Context, cmd *cobra.Command, kubeClient *client.Cl
 	// Display what will be changed
 	printRerunSummary(cmd, packageName, pkg.Version, opts, nodesToUpdate, nodeStates, packageKey)
 
+	switch v1alpha1.Stage(opts.stage) {
+	case v1alpha1.StageConfig:
+		if slices.ContainsFunc(nodesToUpdate, func(nodeName string) bool {
+			status := nodeStates[nodeName][packageKey]
+			return status.OwesPostInterrupt()
+		}) {
+			utils.WarnPostInterruptIgnored(ctx, cmd, kubeClient.Kubernetes(), cliCtx.ResolveNamespace(ctx, cmd, kubeClient.Kubernetes()), skyhook)
+		}
+	case v1alpha1.StagePostInterrupt:
+		utils.WarnPostInterruptRestartsPackage(ctx, cmd, kubeClient.Kubernetes(), cliCtx.ResolveNamespace(ctx, cmd, kubeClient.Kubernetes()), skyhook)
+	}
+
 	if cliCtx.GlobalFlags.DryRun {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n[dry-run] No changes applied\n")
 		return nil
@@ -308,6 +321,7 @@ func updateNodeAnnotations(
 
 		if opts.stage != "" {
 			pkgStatus := nodeState[packageKey]
+			owesPostInterrupt := pkgStatus.OwesPostInterrupt()
 			pkgStatus.Stage = v1alpha1.Stage(opts.stage)
 			pkgStatus.State = v1alpha1.StateInProgress
 			switch pkgStatus.Stage {
@@ -318,6 +332,7 @@ func updateNodeAnnotations(
 			case v1alpha1.StagePostInterrupt:
 				pkgStatus.InterruptPending = false
 			}
+			pkgStatus.PostInterruptPending = pkgStatus.Stage == v1alpha1.StageConfig && owesPostInterrupt
 			nodeState[packageKey] = pkgStatus
 		} else {
 			delete(nodeState, packageKey)

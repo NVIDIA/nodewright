@@ -867,6 +867,12 @@ spec:
                       name:
                         description: Name is the name of the package
                         type: string
+                      postInterruptPending:
+                        description: |-
+                          PostInterruptPending is set when a config change sends the package back to config after an
+                          interrupt completed and before post-interrupt did. While set, the package does not finish at
+                          config, even when the change brings no interrupt: post-interrupt still has to run.
+                        type: boolean
                       restarts:
                         description: Restarts are the number of times a package restarted
                         format: int32

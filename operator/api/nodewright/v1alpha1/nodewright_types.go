@@ -561,7 +561,8 @@ func (ns *NodeState) Upsert(_package PackageRef, image string, state State, stag
 
 // UpsertOwing is Upsert for a package that declares its own interrupt when ownInterrupt is set:
 // an entry written at apply or upgrade then owes that interrupt until it completes or the
-// package reaches post-interrupt.
+// package reaches post-interrupt. An entry sent back to config after its interrupt completed owes
+// post-interrupt until that runs.
 func (ns *NodeState) UpsertOwing(_package PackageRef, image string, state State, stage Stage, restarts int32, containerSHA string, ownInterrupt bool) bool {
 
 	if *ns == nil {
@@ -586,6 +587,10 @@ func (ns *NodeState) UpsertOwing(_package PackageRef, image string, state State,
 		status.InterruptPending = true
 	case stage == StagePostInterrupt, stage == StageInterrupt && state == StateComplete:
 		status.InterruptPending = false
+	}
+
+	if stage == StageConfig || stage == StageInterrupt {
+		status.PostInterruptPending = ok && existing.OwesPostInterrupt()
 	}
 
 	if ok && status.Equal(&existing) {
@@ -717,6 +722,9 @@ func (ns *NodeState) NextStage(_package *Package, interrupt map[string][]*Interr
 		StageUpgrade:   StageConfig,
 		StageInterrupt: StagePostInterrupt,
 	}
+	if state.PostInterruptPending {
+		nextStage[StageConfig] = StagePostInterrupt
+	}
 
 	if hasInterrupt := (*ns).HasInterrupt(*_package, interrupt, config); hasInterrupt {
 		nextStage = map[Stage]Stage{
@@ -783,8 +791,8 @@ func (ns *NodeState) GetComplete(packages Packages, interrupt map[string][]*Inte
 //     Status.ConfigUpdates decayed (clearing or never persisting due to a 409
 //     on the spec patch) between entering the interrupt cycle and reaching
 //     post-interrupt.
-//   - StageConfig with no interrupt currently in scope: terminal because the
-//     package has no interrupt cycle to enter from here.
+//   - StageConfig with no interrupt currently in scope and no post-interrupt owed:
+//     terminal because the package has no interrupt cycle to enter or finish from here.
 func (ns *NodeState) IsPackageComplete(_package Package, interrupt map[string][]*Interrupt, config map[string][]string) bool {
 
 	packageStatus, found := (*ns)[_package.GetUniqueName()]
@@ -795,7 +803,7 @@ func (ns *NodeState) IsPackageComplete(_package Package, interrupt map[string][]
 	if packageStatus.Stage == StagePostInterrupt {
 		return true
 	}
-	if packageStatus.Stage == StageConfig && !(*ns).HasInterrupt(_package, interrupt, config) {
+	if packageStatus.Stage == StageConfig && !packageStatus.PostInterruptPending && !(*ns).HasInterrupt(_package, interrupt, config) {
 		return true
 	}
 	return false
@@ -863,9 +871,23 @@ type PackageStatus struct {
 	// Entries written before this field existed read as not pending.
 	//+optional
 	InterruptPending bool `json:"interruptPending,omitempty"`
+
+	// PostInterruptPending is set when a config change sends the package back to config after an
+	// interrupt completed and before post-interrupt did. While set, the package does not finish at
+	// config, even when the change brings no interrupt: post-interrupt still has to run.
+	//+optional
+	PostInterruptPending bool `json:"postInterruptPending,omitempty"`
 }
 
-// Equal checks name, version, image, containerSHA, stage, state, restarts, and interruptPending
+// OwesPostInterrupt reports whether an interrupt completed on this node and the post-interrupt
+// that follows it has not.
+func (s *PackageStatus) OwesPostInterrupt() bool {
+	return s.PostInterruptPending ||
+		(s.Stage == StageInterrupt && s.State == StateComplete) ||
+		(s.Stage == StagePostInterrupt && s.State != StateComplete)
+}
+
+// Equal checks name, version, image, containerSHA, stage, state, restarts, interruptPending, and postInterruptPending
 func (left *PackageStatus) Equal(right *PackageStatus) bool {
 	return left.Name == right.Name &&
 		left.Version == right.Version &&
@@ -874,7 +896,8 @@ func (left *PackageStatus) Equal(right *PackageStatus) bool {
 		left.Stage == right.Stage &&
 		left.State == right.State &&
 		left.Restarts == right.Restarts &&
-		left.InterruptPending == right.InterruptPending
+		left.InterruptPending == right.InterruptPending &&
+		left.PostInterruptPending == right.PostInterruptPending
 }
 
 // IsInterruptStage reports whether the package is in one of the two interrupt-phase

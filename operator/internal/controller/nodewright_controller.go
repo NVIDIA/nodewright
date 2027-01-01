@@ -3622,7 +3622,14 @@ func (r *SkyhookReconciler) Interrupt(ctx context.Context, skyhookNode wrapper.S
 // nodeInterrupt picks the interrupt to run on a node for the packages about to run, counting a
 // package's own interrupt only where that node still owes it.
 func nodeInterrupt(node wrapper.SkyhookNode, toRun []*v1alpha1.Package, skyhook *wrapper.Skyhook) (*v1alpha1.Interrupt, string) {
-	return fudgeInterruptWithPriority(toRun, skyhook.GetConfigUpdates(), skyhook.GetConfigInterrupts(), node.OwesOwnInterrupt)
+	// An interrupt that has already run cannot stand in for that of a package arriving after it:
+	// that package would be skipped, then count as interrupted, without its interrupt ever running.
+	pending := slices.DeleteFunc(slices.Clone(toRun), func(pkg *v1alpha1.Package) bool {
+		status, found := node.PackageStatus(pkg.GetUniqueName())
+		return found && (status.Stage == v1alpha1.StagePostInterrupt ||
+			(status.Stage == v1alpha1.StageInterrupt && status.State == v1alpha1.StateComplete))
+	})
+	return fudgeInterruptWithPriority(pending, skyhook.GetConfigUpdates(), skyhook.GetConfigInterrupts(), node.OwesOwnInterrupt)
 }
 
 // interruptContributorsPending reports whether a package in toRun other than owner has an
@@ -4607,10 +4614,12 @@ func (r *SkyhookReconciler) ApplyPackage(ctx context.Context, logger logr.Logger
 	// starting point. The next stage function will return nil until these modes complete.
 	// Config is a special case as sometimes apply will come before it and other times it wont
 	// which is why it needs to be here as well
+	// Post-interrupt is here so that a retry or a rerun of it does not start over from apply and
+	// schedule the interrupt again.
 	if packageStatus, found := skyhookNode.PackageStatus(_package.GetUniqueName()); found {
 		switch packageStatus.Stage {
 		case v1alpha1.StageConfig, v1alpha1.StageUpgrade, v1alpha1.StageUninstall,
-			v1alpha1.StageUninstallInterrupt:
+			v1alpha1.StageUninstallInterrupt, v1alpha1.StagePostInterrupt:
 			stage = packageStatus.Stage
 		}
 	}
